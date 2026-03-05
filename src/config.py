@@ -1,0 +1,315 @@
+"""
+config.py - Central configuration for the Vietnamese NER pipeline.
+
+All path constants, label maps, and dataclasses live here so that
+every other module imports from a single source of truth.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional
+
+# ---------------------------------------------------------------------------
+# Root paths
+# ---------------------------------------------------------------------------
+
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+DATA_DIR = os.path.join(PROJECT_ROOT, "data")
+OUTPUT_DIR = os.path.join(PROJECT_ROOT, "output")
+
+# Input data
+TEST_COMPANY_PATH = os.path.join(DATA_DIR, "test_company.jsonl")
+TRAIN_COMPANY_PATH = os.path.join(DATA_DIR, "train_company.jsonl")
+TRAIN_SYNTHETIC_PATHS: List[str] = [
+    os.path.join(DATA_DIR, "train_synthetic_1.jsonl"),
+]
+
+# Derived output paths (created at runtime)
+MERGED_TRAIN_PATH = os.path.join(OUTPUT_DIR, "train_merged.jsonl")
+NORMALIZE_AUDIT_PATH = os.path.join(OUTPUT_DIR, "normalize_audit.jsonl")
+PHASE1_RESULTS_PATH = os.path.join(OUTPUT_DIR, "phase1_results.json")
+PHASE3_RESULTS_PATH = os.path.join(OUTPUT_DIR, "phase3_results.json")
+REPORT_PATH = os.path.join(OUTPUT_DIR, "report_vi.md")
+FINETUNED_MODEL_DIR = os.path.join(OUTPUT_DIR, "finetuned_model")
+LORA_ADAPTER_DIR = os.path.join(OUTPUT_DIR, "lora_adapter")
+
+# ---------------------------------------------------------------------------
+# Canonical label schema  (company / gold standard)
+# ---------------------------------------------------------------------------
+
+CANONICAL_LABELS: List[str] = [
+    "PERSON",
+    "ORGANIZATION",
+    "LOCATION",
+    "DATETIME",
+    "DISEASE",
+    "ROLE",
+    "QUANTITY",
+    "LAW",
+    "EVENT",
+    "AGE",
+    "GENDER",
+    "TRANSPORTATION",
+]
+
+# Human-readable English descriptions (used as GLiNER2 schema hints).
+STANDARD_DESCRIPTIONS: Dict[str, str] = {
+    "PERSON": "Name of a person, individual, or human being",
+    "ORGANIZATION": "Name of a company, institution, agency, or official body",
+    "LOCATION": "Name of a place, city, country, region, or geographic area",
+    "DATETIME": "Date, time, year, month, or temporal expression",
+    "DISEASE": "Name of a medical condition, illness, virus, or health disorder",
+    "ROLE": "Job title, professional position, or occupational role",
+    "QUANTITY": "Numerical amount, measurement, count, or statistical figure",
+    "LAW": "Name or identifier of a legal statute, decree, regulation, or policy",
+    "EVENT": "Name of an event, meeting, ceremony, competition, or occurrence",
+    "AGE": "Age of a person expressed in years or relative terms",
+    "GENDER": "Gender identity or sex classification of a person",
+    "TRANSPORTATION": "Name of a vehicle, transport route, or means of transport",
+}
+
+# ---------------------------------------------------------------------------
+# Label normalisation map  (synthetic → canonical)
+#
+# Keys are all observed variant spellings from synthetic datasets.
+# Values are canonical labels from CANONICAL_LABELS.
+# New variants discovered during data_normalize.py are logged as UNKNOWN.
+# ---------------------------------------------------------------------------
+
+LABEL_MAP: Dict[str, str] = {
+    # --- PERSON ---
+    "tên_người": "PERSON",
+    "ten_nguoi": "PERSON",
+    "người": "PERSON",
+    "person": "PERSON",
+    "PERSON": "PERSON",
+    "họ_tên": "PERSON",
+    "ho_ten": "PERSON",
+    "tên": "PERSON",
+    # --- ORGANIZATION ---
+    "tổ_chức": "ORGANIZATION",
+    "to_chuc": "ORGANIZATION",
+    "công_ty": "ORGANIZATION",
+    "cong_ty": "ORGANIZATION",
+    "tổ chức": "ORGANIZATION",
+    "organization": "ORGANIZATION",
+    "ORGANIZATION": "ORGANIZATION",
+    "cơ_quan": "ORGANIZATION",
+    "co_quan": "ORGANIZATION",
+    "đơn_vị": "ORGANIZATION",
+    "don_vi": "ORGANIZATION",
+    "tên_tổ_chức": "ORGANIZATION",
+    "ten_to_chuc": "ORGANIZATION",
+    # --- LOCATION ---
+    "địa_điểm": "LOCATION",
+    "dia_diem": "LOCATION",
+    "địa chỉ": "LOCATION",
+    "location": "LOCATION",
+    "LOCATION": "LOCATION",
+    "nơi": "LOCATION",
+    "thành_phố": "LOCATION",
+    "thanh_pho": "LOCATION",
+    "quốc_gia": "LOCATION",
+    "quoc_gia": "LOCATION",
+    "tỉnh": "LOCATION",
+    "tinh": "LOCATION",
+    "địa_lý": "LOCATION",
+    "dia_ly": "LOCATION",
+    # --- DATETIME ---
+    "thời_gian": "DATETIME",
+    "thoi_gian": "DATETIME",
+    "ngày": "DATETIME",
+    "ngay": "DATETIME",
+    "datetime": "DATETIME",
+    "DATETIME": "DATETIME",
+    "năm": "DATETIME",
+    "nam": "DATETIME",
+    "thời điểm": "DATETIME",
+    "ngày_tháng": "DATETIME",
+    "ngay_thang": "DATETIME",
+    "thời_hạn": "DATETIME",
+    "thoi_han": "DATETIME",
+    # --- DISEASE ---
+    "bệnh": "DISEASE",
+    "benh": "DISEASE",
+    "dịch_bệnh": "DISEASE",
+    "dich_benh": "DISEASE",
+    "disease": "DISEASE",
+    "DISEASE": "DISEASE",
+    "bệnh_tật": "DISEASE",
+    "benh_tat": "DISEASE",
+    "tên_bệnh": "DISEASE",
+    "ten_benh": "DISEASE",
+    # --- ROLE ---
+    "chức_vụ": "ROLE",
+    "chuc_vu": "ROLE",
+    "vai_trò": "ROLE",
+    "vai_tro": "ROLE",
+    "role": "ROLE",
+    "ROLE": "ROLE",
+    "chức_danh": "ROLE",
+    "chuc_danh": "ROLE",
+    "vị_trí": "ROLE",
+    "vi_tri": "ROLE",
+    "nghề_nghiệp": "ROLE",
+    "nghe_nghiep": "ROLE",
+    # --- QUANTITY ---
+    "số_lượng": "QUANTITY",
+    "so_luong": "QUANTITY",
+    "quantity": "QUANTITY",
+    "QUANTITY": "QUANTITY",
+    "con_số": "QUANTITY",
+    "con_so": "QUANTITY",
+    "số": "QUANTITY",
+    "giá_trị": "QUANTITY",
+    "gia_tri": "QUANTITY",
+    "phần_trăm": "QUANTITY",
+    "phan_tram": "QUANTITY",
+    # --- LAW ---
+    "luật": "LAW",
+    "luat": "LAW",
+    "văn_bản": "LAW",
+    "van_ban": "LAW",
+    "law": "LAW",
+    "LAW": "LAW",
+    "nghị_định": "LAW",
+    "nghi_dinh": "LAW",
+    "thông_tư": "LAW",
+    "thong_tu": "LAW",
+    "quyết_định": "LAW",
+    "quyet_dinh": "LAW",
+    "điều_khoản": "LAW",
+    "dieu_khoan": "LAW",
+    "hợp_đồng": "LAW",
+    "hop_dong": "LAW",
+    # --- EVENT ---
+    "sự_kiện": "EVENT",
+    "su_kien": "EVENT",
+    "event": "EVENT",
+    "EVENT": "EVENT",
+    "hội_nghị": "EVENT",
+    "hoi_nghi": "EVENT",
+    "cuộc_họp": "EVENT",
+    "cuoc_hop": "EVENT",
+    "lễ": "EVENT",
+    "le": "EVENT",
+    # --- AGE ---
+    "tuổi": "AGE",
+    "tuoi": "AGE",
+    "age": "AGE",
+    "AGE": "AGE",
+    "độ_tuổi": "AGE",
+    "do_tuoi": "AGE",
+    # --- GENDER ---
+    "giới_tính": "GENDER",
+    "gioi_tinh": "GENDER",
+    "gender": "GENDER",
+    "GENDER": "GENDER",
+    "giới": "GENDER",
+    "gioi": "GENDER",
+    # --- TRANSPORTATION ---
+    "phương_tiện": "TRANSPORTATION",
+    "phuong_tien": "TRANSPORTATION",
+    "transportation": "TRANSPORTATION",
+    "TRANSPORTATION": "TRANSPORTATION",
+    "giao_thông": "TRANSPORTATION",
+    "giao_thong": "TRANSPORTATION",
+    "xe": "TRANSPORTATION",
+    "tàu": "TRANSPORTATION",
+    "tau": "TRANSPORTATION",
+    "máy_bay": "TRANSPORTATION",
+    "may_bay": "TRANSPORTATION",
+    # --- SOFTWARE / IT (map to ORGANIZATION when referring to products/companies) ---
+    # These appear in train_synthetic_1.jsonl domain (IT contracts)
+    "phần_mềm": "ORGANIZATION",   # software product → treated as named entity under ORG
+    "phan_mem": "ORGANIZATION",
+    "hệ_thống": "ORGANIZATION",
+    "he_thong": "ORGANIZATION",
+    "nền_tảng": "ORGANIZATION",
+    "nen_tang": "ORGANIZATION",
+    "ứng_dụng": "ORGANIZATION",
+    "ung_dung": "ORGANIZATION",
+    "dịch_vụ": "ORGANIZATION",
+    "dich_vu": "ORGANIZATION",
+}
+
+
+# ---------------------------------------------------------------------------
+# Pipeline configuration
+# ---------------------------------------------------------------------------
+
+@dataclass
+class PipelineConfig:
+    """All tuneable parameters for the evaluation + fine-tuning pipeline."""
+
+    # --- Model ---
+    model_name: str = "fastino/gliner2-base-v1"
+    """HuggingFace repo or local directory for the base GLiNER2 model."""
+
+    # --- Inference ---
+    eval_thresholds: List[float] = field(
+        default_factory=lambda: [0.3, 0.4, 0.5, 0.6, 0.7]
+    )
+    """Grid of confidence thresholds to sweep during evaluation."""
+
+    batch_size_inference: int = 8
+    """Batch size for batch_extract_entities calls."""
+
+    # --- Training ---
+    use_lora: bool = True
+    lora_r: int = 16
+    lora_alpha: float = 32.0
+    lora_dropout: float = 0.05
+    lora_target_modules: List[str] = field(
+        default_factory=lambda: [
+            "encoder", "span_rep", "classifier", "count_embed", "count_pred"
+        ]
+    )
+    save_adapter_only: bool = True
+
+    num_epochs: int = 2
+    batch_size_train: int = 2
+    encoder_lr: float = 1e-5
+    task_lr: float = 5e-4
+    fp16: bool = True
+    warmup_ratio: float = 0.1
+    scheduler_type: str = "linear"
+    eval_strategy: str = "steps"
+    early_stopping: bool = True
+    early_stopping_patience: int = 3
+
+    # --- Data split ---
+    val_ratio: float = 0.15
+    """Fraction of merged train set held out for trainer validation."""
+
+    random_seed: int = 42
+
+    # --- Report ---
+    report_title: str = "Báo cáo Đánh giá Mô hình GLiNER2 trên Tập Dữ liệu Tiếng Việt"
+    author: str = "Pipeline Tự động"
+
+    # --- Paths (override defaults from module-level constants if needed) ---
+    test_path: str = TEST_COMPANY_PATH
+    train_company_path: str = TRAIN_COMPANY_PATH
+    train_synthetic_paths: List[str] = field(
+        default_factory=lambda: list(TRAIN_SYNTHETIC_PATHS)
+    )
+    merged_train_path: str = MERGED_TRAIN_PATH
+    normalize_audit_path: str = NORMALIZE_AUDIT_PATH
+    phase1_results_path: str = PHASE1_RESULTS_PATH
+    phase3_results_path: str = PHASE3_RESULTS_PATH
+    report_path: str = REPORT_PATH
+    finetuned_model_dir: str = FINETUNED_MODEL_DIR
+    lora_adapter_dir: str = LORA_ADAPTER_DIR
+    output_dir: str = OUTPUT_DIR
+
+    def ensure_output_dirs(self) -> None:
+        """Create all output directories if they do not exist."""
+        for path in [
+            self.output_dir,
+            self.finetuned_model_dir,
+            self.lora_adapter_dir,
+        ]:
+            os.makedirs(path, exist_ok=True)
