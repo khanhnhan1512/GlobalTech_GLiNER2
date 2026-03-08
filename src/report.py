@@ -362,7 +362,7 @@ def _section_recommendations(
 {data_rec}
 - **Kiểm tra định tính:** Phân tích các mẫu sai (FP/FN) ở ngưỡng tốt nhất để xác định lỗi hệ thống.
 - **Điều chỉnh ngưỡng theo nhãn:** Xem xét ngưỡng riêng cho từng nhãn thay vì ngưỡng chung.
-- **Mở rộng tập kiểm thử:** Tập `test_company.jsonl` hiện tại (50 mẫu) còn nhỏ; độ lệch chuẩn của F1 có thể cao.
+- **Mở rộng tập kiểm thử:** Tập `test_company.jsonl` hiện tại còn nhỏ; độ lệch chuẩn của F1 có thể cao.
 - **Huấn luyện nhiều epoch hơn** nếu loss validation vẫn giảm khi kết thúc.
 
 ---

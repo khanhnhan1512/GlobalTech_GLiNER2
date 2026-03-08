@@ -239,6 +239,27 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Evaluation thresholds (e.g. --thresholds 0.3 0.4 0.5).",
     )
+    parser.add_argument(
+        "--eval-only",
+        action="store_true",
+        help=(
+            "Skip Phase 2 (data merge) and Phase 3a (fine-tuning). "
+            "Load existing LoRA adapter from <run_dir>/lora_adapter/best/ "
+            "and run Phase 3b (evaluation) + Phase 4 (report) only. "
+            "Requires --run-id to point to the run whose adapter to evaluate."
+        ),
+    )
+    parser.add_argument(
+        "--run-id",
+        default=None,
+        metavar="RUN_ID",
+        help=(
+            "Name of the output subdirectory for this run "
+            "(e.g. 'run_20260308_1113' or 'company_only_v1'). "
+            "Defaults to an auto-generated timestamp. "
+            "Use with --eval-only or --report-only to target an existing run."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -249,9 +270,9 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
 
-    # Build config
-    cfg = PipelineConfig()
-    cfg.ensure_output_dirs()
+    # Build config — pass run_id at construction so __post_init__ derives all
+    # per-run paths correctly before any further override.
+    cfg = PipelineConfig(run_id=args.run_id) if args.run_id else PipelineConfig()
 
     if args.model:
         cfg.model_name = args.model
@@ -265,13 +286,32 @@ def main() -> None:
     if args.thresholds:
         cfg.eval_thresholds = args.thresholds
 
+    # Create output directories now that all overrides are applied.
+    cfg.ensure_output_dirs()
+
+    logger.info("=" * 60)
+    logger.info("Run ID  : %s", cfg.run_id)
+    logger.info("Run dir : %s", cfg.run_dir)
+    logger.info("=" * 60)
     logger.info("Pipeline configuration:")
     logger.info("  model_name        = %s", cfg.model_name)
     logger.info("  use_lora          = %s", cfg.use_lora)
     logger.info("  num_epochs        = %d", cfg.num_epochs)
     logger.info("  eval_thresholds   = %s", cfg.eval_thresholds)
     logger.info("  test_path         = %s", cfg.test_path)
-    logger.info("  output_dir        = %s", cfg.output_dir)
+    logger.info("  run_dir           = %s", cfg.run_dir)
+
+    # -----------------------------------------------------------------------
+    # --eval-only: load existing adapter, run Phase 3b + Phase 4 only
+    # -----------------------------------------------------------------------
+    if args.eval_only:
+        logger.info("--eval-only: skipping Phase 2 (data merge) and Phase 3a (fine-tuning).")
+        from train import load_finetuned_model
+        finetuned_model = load_finetuned_model(cfg)
+        run_phase3b(cfg, model=finetuned_model)
+        run_phase4(cfg, norm_result=None)
+        logger.info("--eval-only complete.")
+        return
 
     # -----------------------------------------------------------------------
     # --report-only: just regenerate report from existing results

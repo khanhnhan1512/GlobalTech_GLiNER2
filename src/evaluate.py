@@ -153,14 +153,18 @@ def load_gold_examples(path: str) -> List[Dict[str, Any]]:
 # Prediction helpers
 # ---------------------------------------------------------------------------
 
-def _extract_predictions(
+def _extract_predictions_at_threshold(
     model: Any,
     texts: List[str],
     entity_types: List[str],
     threshold: float,
     batch_size: int,
 ) -> List[Set[Tuple[str, str]]]:
-    """Run batch inference and return per-example predicted entity sets."""
+    """Run batch inference and return per-example predicted entity sets.
+
+    NOTE: prefer _extract_predictions_with_scores + apply_threshold_to_scores
+    to avoid running inference multiple times for each threshold sweep.
+    """
     try:
         raw_preds = model.batch_extract_entities(
             texts,
@@ -172,11 +176,77 @@ def _extract_predictions(
         logger.error("batch_extract_entities failed (threshold=%.2f): %s", threshold, exc)
         raise
 
+    return _parse_raw_preds(raw_preds)
+
+
+def _extract_predictions_with_scores(
+    model: Any,
+    texts: List[str],
+    entity_types: List[str],
+    batch_size: int,
+) -> List[List[Tuple[str, str, float]]]:
+    """Run inference ONCE with threshold=0.0 and return raw (mention, type, score) triples.
+
+    This allows the caller to apply multiple thresholds post-hoc without
+    running a separate forward pass for each threshold.
+    """
+    try:
+        raw_preds = model.batch_extract_entities(
+            texts,
+            entity_types=entity_types,
+            batch_size=batch_size,
+            threshold=0.0,
+            include_confidence=True,
+        )
+    except TypeError:
+        # Fallback: model may not support include_confidence
+        logger.warning(
+            "include_confidence not supported — falling back to per-threshold inference"
+        )
+        return []
+    except Exception as exc:
+        logger.error("batch_extract_entities (scores) failed: %s", exc)
+        raise
+
+    result: List[List[Tuple[str, str, float]]] = []
+    for pred_dict in raw_preds:
+        triples: List[Tuple[str, str, float]] = []
+        if isinstance(pred_dict, dict):
+            entity_dict = pred_dict.get("entities", pred_dict)
+            if not isinstance(entity_dict, dict):
+                entity_dict = pred_dict
+            for etype, mentions in entity_dict.items():
+                if not isinstance(mentions, list):
+                    continue
+                for mention in mentions:
+                    if isinstance(mention, dict):
+                        text_val = mention.get("text", "")
+                        score = float(mention.get("score", mention.get("confidence", 1.0)))
+                        if text_val:
+                            triples.append((text_val.lower().strip(), etype.upper(), score))
+                    elif isinstance(mention, str):
+                        triples.append((mention.lower().strip(), etype.upper(), 1.0))
+        result.append(triples)
+    return result
+
+
+def _apply_threshold(
+    scored_preds: List[List[Tuple[str, str, float]]],
+    threshold: float,
+) -> List[Set[Tuple[str, str]]]:
+    """Filter scored predictions to only those meeting the threshold."""
+    return [
+        {(mention, etype) for mention, etype, score in triples if score >= threshold}
+        for triples in scored_preds
+    ]
+
+
+def _parse_raw_preds(raw_preds: Any) -> List[Set[Tuple[str, str]]]:
+    """Convert raw model output to a list of (mention, type) sets."""
     pred_sets: List[Set[Tuple[str, str]]] = []
     for pred_dict in raw_preds:
         pred_set: Set[Tuple[str, str]] = set()
         if isinstance(pred_dict, dict):
-            # GLiNER2 returns {"entities": {"TYPE": [...]}} — unwrap if present
             entity_dict = pred_dict.get("entities", pred_dict)
             if not isinstance(entity_dict, dict):
                 entity_dict = pred_dict
@@ -186,13 +256,15 @@ def _extract_predictions(
                         if isinstance(mention, str):
                             pred_set.add((mention.lower().strip(), etype.upper()))
                         elif isinstance(mention, dict):
-                            # include_confidence / include_spans mode
                             text_val = mention.get("text", "")
                             if text_val:
                                 pred_set.add((text_val.lower().strip(), etype.upper()))
         pred_sets.append(pred_set)
-
     return pred_sets
+
+
+# Keep old name as alias for backward compatibility
+_extract_predictions = _extract_predictions_at_threshold
 
 
 # ---------------------------------------------------------------------------
@@ -300,17 +372,39 @@ def evaluate(
         thresholds_swept=list(thresholds),
     )
 
-    for thresh in thresholds:
-        logger.info("[%s] Running inference at threshold=%.2f ...", phase, thresh)
-        pred_sets = _extract_predictions(model, texts, entity_types, thresh, batch_size)
-        metrics = _compute_threshold_metrics(gold_sets, pred_sets, thresh, entity_types)
-        result.all_threshold_results.append(metrics)
-        logger.info(
-            "[%s] threshold=%.2f  P=%.3f  R=%.3f  micro-F1=%.3f  macro-F1=%.3f",
-            phase, thresh,
-            metrics.micro_precision, metrics.micro_recall,
-            metrics.micro_f1, metrics.macro_f1,
-        )
+    # Attempt single-pass inference with confidence scores, then apply thresholds post-hoc.
+    # This is much faster than running a separate forward pass per threshold.
+    logger.info("[%s] Running single-pass inference (include_confidence=True) ...", phase)
+    scored_preds = _extract_predictions_with_scores(model, texts, entity_types, batch_size)
+
+    if scored_preds:
+        logger.info("[%s] Single-pass succeeded — applying %d thresholds post-hoc.", phase, len(thresholds))
+        for thresh in thresholds:
+            pred_sets = _apply_threshold(scored_preds, thresh)
+            metrics = _compute_threshold_metrics(gold_sets, pred_sets, thresh, entity_types)
+            result.all_threshold_results.append(metrics)
+            logger.info(
+                "[%s] threshold=%.2f  P=%.3f  R=%.3f  micro-F1=%.3f  macro-F1=%.3f",
+                phase, thresh,
+                metrics.micro_precision, metrics.micro_recall,
+                metrics.micro_f1, metrics.macro_f1,
+            )
+    else:
+        # Fallback: run inference separately for each threshold
+        logger.info("[%s] Falling back to per-threshold inference (%d passes).", phase, len(thresholds))
+        for thresh in thresholds:
+            logger.info("[%s] Running inference at threshold=%.2f ...", phase, thresh)
+            pred_sets = _extract_predictions_at_threshold(
+                model, texts, entity_types, thresh, batch_size
+            )
+            metrics = _compute_threshold_metrics(gold_sets, pred_sets, thresh, entity_types)
+            result.all_threshold_results.append(metrics)
+            logger.info(
+                "[%s] threshold=%.2f  P=%.3f  R=%.3f  micro-F1=%.3f  macro-F1=%.3f",
+                phase, thresh,
+                metrics.micro_precision, metrics.micro_recall,
+                metrics.micro_f1, metrics.macro_f1,
+            )
 
     # Select best threshold by micro-F1
     best = max(result.all_threshold_results, key=lambda r: r.micro_f1)

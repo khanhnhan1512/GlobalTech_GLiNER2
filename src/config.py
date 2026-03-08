@@ -7,6 +7,7 @@ every other module imports from a single source of truth.
 
 from __future__ import annotations
 
+import datetime
 import os
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
@@ -22,18 +23,16 @@ OUTPUT_DIR = os.path.join(PROJECT_ROOT, "output")
 # Input data
 TEST_COMPANY_PATH = os.path.join(DATA_DIR, "test_company.jsonl")
 TRAIN_COMPANY_PATH = os.path.join(DATA_DIR, "train_company.jsonl")
-TRAIN_SYNTHETIC_PATHS: List[str] = [
-    os.path.join(DATA_DIR, "train_synthetic_1.jsonl"),
-]
+TRAIN_SYNTHETIC_PATHS: List[str] = []
+# To re-enable synthetic data, add paths here, e.g.:
+# TRAIN_SYNTHETIC_PATHS = [os.path.join(DATA_DIR, "train_synthetic_1.jsonl")]
 
-# Derived output paths (created at runtime)
-MERGED_TRAIN_PATH = os.path.join(OUTPUT_DIR, "train_merged.jsonl")
-NORMALIZE_AUDIT_PATH = os.path.join(OUTPUT_DIR, "normalize_audit.jsonl")
+# Shared output paths (not tied to any specific run)
 PHASE1_RESULTS_PATH = os.path.join(OUTPUT_DIR, "phase1_results.json")
-PHASE3_RESULTS_PATH = os.path.join(OUTPUT_DIR, "phase3_results.json")
-REPORT_PATH = os.path.join(OUTPUT_DIR, "report_vi.md")
-FINETUNED_MODEL_DIR = os.path.join(OUTPUT_DIR, "finetuned_model")
-LORA_ADAPTER_DIR = os.path.join(OUTPUT_DIR, "lora_adapter")
+
+# Per-run paths are derived dynamically inside PipelineConfig based on run_id.
+# The constants below are kept only as fallback references; prefer cfg.run_dir.
+RUNS_DIR = os.path.join(OUTPUT_DIR, "runs")
 
 # ---------------------------------------------------------------------------
 # Canonical label schema  (company / gold standard)
@@ -244,6 +243,16 @@ LABEL_MAP: Dict[str, str] = {
 class PipelineConfig:
     """All tuneable parameters for the evaluation + fine-tuning pipeline."""
 
+    # --- Run identity ---
+    run_id: str = field(
+        default_factory=lambda: datetime.datetime.now().strftime("run_%Y%m%d_%H%M")
+    )
+    """Unique ID for this run. Determines the isolated output subdirectory.
+
+    Default: auto-generated timestamp (e.g. 'run_20260308_1113').
+    Override via CLI: --run-id my_experiment_v1
+    """
+
     # --- Model ---
     model_name: str = "fastino/gliner2-base-v1"
     """HuggingFace repo or local directory for the base GLiNER2 model."""
@@ -254,7 +263,7 @@ class PipelineConfig:
     )
     """Grid of confidence thresholds to sweep during evaluation."""
 
-    batch_size_inference: int = 8
+    batch_size_inference: int = 4
     """Batch size for batch_extract_entities calls."""
 
     # --- Training ---
@@ -290,25 +299,56 @@ class PipelineConfig:
     report_title: str = "Báo cáo Đánh giá Mô hình GLiNER2 trên Tập Dữ liệu Tiếng Việt"
     author: str = "Pipeline Tự động"
 
-    # --- Paths (override defaults from module-level constants if needed) ---
+    # --- Shared paths (same across all runs) ---
     test_path: str = TEST_COMPANY_PATH
     train_company_path: str = TRAIN_COMPANY_PATH
     train_synthetic_paths: List[str] = field(
         default_factory=lambda: list(TRAIN_SYNTHETIC_PATHS)
     )
-    merged_train_path: str = MERGED_TRAIN_PATH
-    normalize_audit_path: str = NORMALIZE_AUDIT_PATH
     phase1_results_path: str = PHASE1_RESULTS_PATH
-    phase3_results_path: str = PHASE3_RESULTS_PATH
-    report_path: str = REPORT_PATH
-    finetuned_model_dir: str = FINETUNED_MODEL_DIR
-    lora_adapter_dir: str = LORA_ADAPTER_DIR
     output_dir: str = OUTPUT_DIR
 
+    # --- Per-run paths (auto-derived from run_dir in __post_init__) ---
+    # Leave as empty string to use the auto-derived value under run_dir.
+    # Set explicitly to override the derived path with a custom location.
+    merged_train_path: str = ""
+    normalize_audit_path: str = ""
+    phase3_results_path: str = ""
+    report_path: str = ""
+    finetuned_model_dir: str = ""
+    lora_adapter_dir: str = ""
+
+    # -----------------------------------------------------------------------
+    # Computed helpers
+    # -----------------------------------------------------------------------
+
+    @property
+    def run_dir(self) -> str:
+        """Absolute path of this run's isolated output directory."""
+        return os.path.join(self.output_dir, "runs", self.run_id)
+
+    def __post_init__(self) -> None:
+        """Derive all per-run paths from run_dir when not explicitly set."""
+        rd = self.run_dir
+        if not self.merged_train_path:
+            self.merged_train_path = os.path.join(rd, "train_merged.jsonl")
+        if not self.normalize_audit_path:
+            self.normalize_audit_path = os.path.join(rd, "normalize_audit.jsonl")
+        if not self.phase3_results_path:
+            self.phase3_results_path = os.path.join(rd, "phase3_results.json")
+        if not self.report_path:
+            self.report_path = os.path.join(rd, "report_vi.md")
+        if not self.finetuned_model_dir:
+            self.finetuned_model_dir = os.path.join(rd, "finetuned_model")
+        if not self.lora_adapter_dir:
+            self.lora_adapter_dir = os.path.join(rd, "lora_adapter")
+
     def ensure_output_dirs(self) -> None:
-        """Create all output directories if they do not exist."""
+        """Create all output directories for this run if they do not exist."""
         for path in [
             self.output_dir,
+            os.path.join(self.output_dir, "runs"),
+            self.run_dir,
             self.finetuned_model_dir,
             self.lora_adapter_dir,
         ]:
