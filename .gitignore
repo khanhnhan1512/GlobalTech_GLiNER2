@@ -2,6 +2,8 @@
 /output
 .claude/
 .cursor/
+
+*.cpython-310.pyc
 # config files
 config/*.conf
 config/*.logconf
@@ -111,6 +113,8 @@ data/
 
 # vscode
 .vscode
+
+
 
 # Notebooks
 notebooks/
