@@ -20,12 +20,12 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DATA_DIR = os.path.join(PROJECT_ROOT, "data")
 OUTPUT_DIR = os.path.join(PROJECT_ROOT, "output")
 
-# Input data
-TEST_COMPANY_PATH = os.path.join(DATA_DIR, "test_company.jsonl")
-TRAIN_COMPANY_PATH = os.path.join(DATA_DIR, "train_company.jsonl")
+# Input data — organised under data/test/ and data/train/
+TEST_COMPANY_PATH = os.path.join(DATA_DIR, "test", "test_company.jsonl")
+TRAIN_COMPANY_PATH = os.path.join(DATA_DIR, "train", "train_company.jsonl")
 TRAIN_SYNTHETIC_PATHS: List[str] = []
-# To re-enable synthetic data, add paths here, e.g.:
-# TRAIN_SYNTHETIC_PATHS = [os.path.join(DATA_DIR, "train_synthetic_1.jsonl")]
+# To add pre-merged or synthetic training files, append paths here, e.g.:
+# TRAIN_SYNTHETIC_PATHS = [os.path.join(DATA_DIR, "train", "train_synthetic_1.jsonl")]
 
 # Shared output paths (not tied to any specific run)
 PHASE1_RESULTS_PATH = os.path.join(OUTPUT_DIR, "phase1_results.json")

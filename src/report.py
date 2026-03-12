@@ -284,8 +284,15 @@ def _section_training_config(cfg_dict: Dict[str, Any]) -> str:
         f"| `{k}` | `{v}` |"
         for k, v in cfg_dict.items()
     )
-    return f"""## 6. Cấu hình Huấn luyện
+    mode_note = ""
+    finetune_mode = cfg_dict.get("finetune_mode", "")
+    if "Full" in finetune_mode:
+        mode_note = "\n> **Chú ý:** Chế độ Full Fine-tune — toàn bộ tham số mô hình được huấn luyện. Kết quả lưu tại `finetuned_model/`.\n"
+    elif "LoRA" in finetune_mode:
+        mode_note = "\n> **Chú ý:** Chế độ LoRA — chỉ các adapter được huấn luyện. Kết quả lưu tại `lora_adapter/best/`.\n"
 
+    return f"""## 6. Cấu hình Huấn luyện
+{mode_note}
 | Tham số | Giá trị |
 |---------|---------|
 {rows}
@@ -427,12 +434,18 @@ def generate_report(
         unknown_labels = {}
         mapping_counts = {}
 
-    # Training config dict for display
+    # Training config dict for display — LoRA params only shown when LoRA is used
     training_cfg_display = {
-        "use_lora": cfg.use_lora,
-        "lora_r": cfg.lora_r,
-        "lora_alpha": cfg.lora_alpha,
-        "lora_dropout": cfg.lora_dropout,
+        "finetune_mode": "LoRA (adapter-only)" if cfg.use_lora else "Full (all parameters)",
+    }
+    if cfg.use_lora:
+        training_cfg_display.update({
+            "lora_r": cfg.lora_r,
+            "lora_alpha": cfg.lora_alpha,
+            "lora_dropout": cfg.lora_dropout,
+            "lora_target_modules": ", ".join(cfg.lora_target_modules),
+        })
+    training_cfg_display.update({
         "num_epochs": cfg.num_epochs,
         "batch_size_train": cfg.batch_size_train,
         "encoder_lr": cfg.encoder_lr,
@@ -443,7 +456,7 @@ def generate_report(
         "early_stopping": cfg.early_stopping,
         "early_stopping_patience": cfg.early_stopping_patience,
         "val_ratio": cfg.val_ratio,
-    }
+    })
 
     p1_best = phase1.get("best_result", {})
     p3_best = phase3.get("best_result", {})

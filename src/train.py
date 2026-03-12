@@ -21,6 +21,35 @@ from config import PipelineConfig
 
 logger = logging.getLogger(__name__)
 
+# Subdirectory names searched (in priority order) when the trainer saves
+# the adapter inside a subdirectory of lora_adapter_dir.
+_ADAPTER_SUBDIRS = ["best", "final"]
+
+
+def _resolve_adapter_dir(adapter_dir: str) -> Optional[str]:
+    """Return the actual directory that contains a valid LoRA adapter.
+
+    The trainer may save the adapter in subdirectories (e.g. ``best/``,
+    ``final/``) rather than directly in *adapter_dir*.  We check:
+
+    1. *adapter_dir* itself.
+    2. ``best/`` and ``final/`` subdirectories (in that order).
+
+    Returns the first path that has an ``adapter_config.json``, or ``None``.
+    """
+    _ensure_gliner2_on_path()
+    from gliner2.training.lora import LoRAAdapterConfig  # type: ignore
+
+    if LoRAAdapterConfig.is_adapter_path(adapter_dir):
+        return adapter_dir
+
+    for subdir in _ADAPTER_SUBDIRS:
+        candidate = os.path.join(adapter_dir, subdir)
+        if LoRAAdapterConfig.is_adapter_path(candidate):
+            return candidate
+
+    return None
+
 
 def _ensure_gliner2_on_path() -> None:
     """Add the local GLiNER2 package to sys.path if not already installed."""
@@ -49,19 +78,22 @@ def load_finetuned_model(cfg: PipelineConfig) -> "GLiNER2":  # noqa: F821
     """
     _ensure_gliner2_on_path()
     from gliner2 import GLiNER2  # type: ignore
-    from gliner2.training.lora import load_lora_adapter, has_lora_adapter  # type: ignore
+    from gliner2.training.lora import load_lora_adapter, LoRAAdapterConfig  # type: ignore
 
     adapter_dir = cfg.lora_adapter_dir
     full_model_dir = cfg.finetuned_model_dir
 
-    if cfg.use_lora and os.path.isdir(adapter_dir) and has_lora_adapter(adapter_dir):
-        logger.info("Loading LoRA adapter from %s", adapter_dir)
-        base = GLiNER2.from_pretrained(cfg.model_name)
-        model = load_lora_adapter(base, adapter_dir)
-        logger.info("LoRA adapter loaded successfully.")
-        return model
+    if cfg.use_lora:
+        resolved_adapter = _resolve_adapter_dir(adapter_dir)
+        if resolved_adapter:
+            logger.info("Loading LoRA adapter from %s", resolved_adapter)
+            base = GLiNER2.from_pretrained(cfg.model_name)
+            load_lora_adapter(base, resolved_adapter)  # modifies base in-place, returns lora_layers dict
+            logger.info("LoRA adapter loaded successfully.")
+            return base
 
-    if os.path.isdir(full_model_dir):
+    full_model_config = os.path.join(full_model_dir, "config.json")
+    if os.path.isfile(full_model_config):
         logger.info("Loading full fine-tuned model from %s", full_model_dir)
         model = GLiNER2.from_pretrained(full_model_dir)
         logger.info("Fine-tuned model loaded successfully.")
@@ -69,7 +101,8 @@ def load_finetuned_model(cfg: PipelineConfig) -> "GLiNER2":  # noqa: F821
 
     raise FileNotFoundError(
         f"No fine-tuned model found. Expected LoRA adapter at '{adapter_dir}' "
-        f"or full model at '{full_model_dir}'. Run the fine-tuning step first."
+        f"(checked for adapter_config.json) or full model at '{full_model_dir}' "
+        f"(checked for config.json). Run the fine-tuning step first."
     )
 
 

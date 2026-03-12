@@ -230,7 +230,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--no-lora",
         action="store_true",
-        help="Disable LoRA; fine-tune all parameters (requires more VRAM).",
+        help=(
+            "Disable LoRA; fine-tune ALL model parameters instead (full fine-tune mode). "
+            "The trained model is saved to <run_dir>/finetuned_model/ instead of lora_adapter/. "
+            "Requires significantly more GPU VRAM than LoRA mode."
+        ),
     )
     parser.add_argument(
         "--thresholds",
@@ -244,9 +248,10 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help=(
             "Skip Phase 2 (data merge) and Phase 3a (fine-tuning). "
-            "Load existing LoRA adapter from <run_dir>/lora_adapter/best/ "
-            "and run Phase 3b (evaluation) + Phase 4 (report) only. "
-            "Requires --run-id to point to the run whose adapter to evaluate."
+            "Load an existing fine-tuned model and run Phase 3b (evaluation) + Phase 4 (report) only. "
+            "With LoRA mode (default): loads adapter from <run_dir>/lora_adapter/best/. "
+            "With full fine-tune mode (--no-lora): loads model from <run_dir>/finetuned_model/. "
+            "Requires --run-id to point to the run whose model to evaluate."
         ),
     )
     parser.add_argument(
@@ -258,6 +263,17 @@ def parse_args() -> argparse.Namespace:
             "(e.g. 'run_20260308_1113' or 'company_only_v1'). "
             "Defaults to an auto-generated timestamp. "
             "Use with --eval-only or --report-only to target an existing run."
+        ),
+    )
+    parser.add_argument(
+        "--train-file",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Path to the primary training JSONL file (overrides TRAIN_COMPANY_PATH in config.py). "
+            "Accepts absolute paths or paths relative to the project root. "
+            "Use this to switch between training datasets without editing config.py, e.g.: "
+            "--train-file data/train/train_company_gen_v1.jsonl"
         ),
     )
     return parser.parse_args()
@@ -285,6 +301,18 @@ def main() -> None:
         cfg.save_adapter_only = False
     if args.thresholds:
         cfg.eval_thresholds = args.thresholds
+    if args.train_file:
+        # Resolve relative paths from the project root so the user can pass
+        # either an absolute path or a project-root-relative path.
+        train_file = args.train_file
+        if not os.path.isabs(train_file):
+            train_file = os.path.join(_PROJECT_ROOT, train_file)
+        train_file = os.path.normpath(train_file)
+        if not os.path.exists(train_file):
+            logger.error("--train-file not found: %s", train_file)
+            sys.exit(1)
+        cfg.train_company_path = train_file
+        logger.info("--train-file override: %s", train_file)
 
     # Create output directories now that all overrides are applied.
     cfg.ensure_output_dirs()
@@ -293,11 +321,16 @@ def main() -> None:
     logger.info("Run ID  : %s", cfg.run_id)
     logger.info("Run dir : %s", cfg.run_dir)
     logger.info("=" * 60)
+    finetune_mode = "LoRA  (adapter-only)" if cfg.use_lora else "Full  (all parameters)"
     logger.info("Pipeline configuration:")
     logger.info("  model_name        = %s", cfg.model_name)
-    logger.info("  use_lora          = %s", cfg.use_lora)
+    logger.info("  finetune_mode     = %s", finetune_mode)
+    if cfg.use_lora:
+        logger.info("  lora_r / alpha    = %d / %.1f", cfg.lora_r, cfg.lora_alpha)
     logger.info("  num_epochs        = %d", cfg.num_epochs)
+    logger.info("  batch_size_train  = %d", cfg.batch_size_train)
     logger.info("  eval_thresholds   = %s", cfg.eval_thresholds)
+    logger.info("  train_file        = %s", os.path.basename(cfg.train_company_path))
     logger.info("  test_path         = %s", cfg.test_path)
     logger.info("  run_dir           = %s", cfg.run_dir)
 
@@ -307,7 +340,15 @@ def main() -> None:
     if args.eval_only:
         logger.info("--eval-only: skipping Phase 2 (data merge) and Phase 3a (fine-tuning).")
         from train import load_finetuned_model
-        finetuned_model = load_finetuned_model(cfg)
+        try:
+            finetuned_model = load_finetuned_model(cfg)
+        except FileNotFoundError as exc:
+            logger.error(
+                "Cannot run --eval-only: %s\n"
+                "Tip: run without --eval-only first to train and save the model.",
+                exc,
+            )
+            sys.exit(1)
         run_phase3b(cfg, model=finetuned_model)
         run_phase4(cfg, norm_result=None)
         logger.info("--eval-only complete.")
