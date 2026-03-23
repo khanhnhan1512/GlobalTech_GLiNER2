@@ -282,7 +282,7 @@ class PipelineConfig:
     batch_size_train: int = 2
     encoder_lr: float = 1e-5
     task_lr: float = 5e-4
-    fp16: bool = True
+    fp16: bool = False
     warmup_ratio: float = 0.1
     scheduler_type: str = "linear"
     eval_strategy: str = "steps"
