@@ -117,6 +117,23 @@ class EvaluationResult:
 # Gold data loading
 # ---------------------------------------------------------------------------
 
+def extract_labels_from_data(path: str) -> List[str]:
+    """Scan a JSONL file and return sorted list of all unique entity types found."""
+    labels: set = set()
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                raw = json.loads(line)
+                entities = raw.get("output", {}).get("entities", {})
+                labels.update(k.upper() for k in entities.keys())
+            except json.JSONDecodeError:
+                continue
+    return sorted(labels)
+
+
 def load_gold_examples(path: str) -> List[Dict[str, Any]]:
     """Load JSONL evaluation set.
 
@@ -190,6 +207,7 @@ def _extract_predictions_with_scores(
     This allows the caller to apply multiple thresholds post-hoc without
     running a separate forward pass for each threshold.
     """
+
     try:
         raw_preds = model.batch_extract_entities(
             texts,

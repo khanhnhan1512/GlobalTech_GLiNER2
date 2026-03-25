@@ -299,6 +299,12 @@ class PipelineConfig:
     report_title: str = "Báo cáo Đánh giá Mô hình GLiNER2 trên Tập Dữ liệu Tiếng Việt"
     author: str = "Pipeline Tự động"
 
+    # --- Open label mode ---
+    open_label_mode: bool = False
+    """If True, labels are derived dynamically from data instead of CANONICAL_LABELS.
+    Required when using datasets with variable label schemas (e.g. train_open_v1.jsonl).
+    """
+
     # --- Shared paths (same across all runs) ---
     test_path: str = TEST_COMPANY_PATH
     train_company_path: str = TRAIN_COMPANY_PATH

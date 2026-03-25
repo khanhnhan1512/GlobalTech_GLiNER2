@@ -66,6 +66,7 @@ from config import (  # noqa: E402
     CANONICAL_LABELS,
     STANDARD_DESCRIPTIONS,
 )
+from evaluate import extract_labels_from_data  # noqa: E402
 from data_normalize import normalise_and_merge, split_train_val, print_normalise_report  # noqa: E402
 from evaluate import evaluate, save_results, load_results, print_evaluation_summary  # noqa: E402
 from train import load_base_model, load_finetuned_model, finetune  # noqa: E402
@@ -101,10 +102,14 @@ def run_phase1(cfg: PipelineConfig, model=None):
         if model is None:
             model = load_base_model(cfg)
 
+        entity_types = extract_labels_from_data(cfg.test_path) if cfg.open_label_mode else CANONICAL_LABELS
+        if cfg.open_label_mode:
+            logger.info("open_label_mode: using %d labels from test data", len(entity_types))
+
         result = evaluate(
             model=model,
             data_path=cfg.test_path,
-            entity_types=CANONICAL_LABELS,
+            entity_types=entity_types,
             thresholds=cfg.eval_thresholds,
             batch_size=cfg.batch_size_inference,
             phase="phase1_baseline",
@@ -150,10 +155,12 @@ def run_phase3b(cfg: PipelineConfig, model=None):
         if model is None:
             model = load_finetuned_model(cfg)
 
+        entity_types = extract_labels_from_data(cfg.test_path) if cfg.open_label_mode else CANONICAL_LABELS
+
         result = evaluate(
             model=model,
             data_path=cfg.test_path,
-            entity_types=CANONICAL_LABELS,
+            entity_types=entity_types,
             thresholds=cfg.eval_thresholds,
             batch_size=cfg.batch_size_inference,
             phase="phase3_finetuned",
@@ -228,6 +235,12 @@ def parse_args() -> argparse.Namespace:
         help="Override training batch size.",
     )
     parser.add_argument(
+        "--batch-size-inference",
+        type=int,
+        default=None,
+        help="Override inference batch size for evaluation (default: 4). Reduce if OOM during eval.",
+    )
+    parser.add_argument(
         "--no-lora",
         action="store_true",
         help=(
@@ -276,6 +289,26 @@ def parse_args() -> argparse.Namespace:
             "--train-file data/train/train_company_gen_v1.jsonl"
         ),
     )
+    parser.add_argument(
+        "--test-file",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Path to the test/evaluation JSONL file (overrides test_path in config.py). "
+            "Accepts absolute paths or paths relative to the project root. "
+            "E.g.: --test-file data/test/test_open_v1.jsonl"
+        ),
+    )
+    parser.add_argument(
+        "--open-labels",
+        action="store_true",
+        help=(
+            "Enable open label mode: entity types are derived dynamically from test/train data "
+            "instead of the fixed 12-label CANONICAL_LABELS schema. "
+            "Required when using datasets with variable label schemas (e.g. *_open_*.jsonl files). "
+            "Also bypasses LABEL_MAP normalisation for training data."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -296,14 +329,14 @@ def main() -> None:
         cfg.num_epochs = args.epochs
     if args.batch_size is not None:
         cfg.batch_size_train = args.batch_size
+    if args.batch_size_inference is not None:
+        cfg.batch_size_inference = args.batch_size_inference
     if args.no_lora:
         cfg.use_lora = False
         cfg.save_adapter_only = False
     if args.thresholds:
         cfg.eval_thresholds = args.thresholds
     if args.train_file:
-        # Resolve relative paths from the project root so the user can pass
-        # either an absolute path or a project-root-relative path.
         train_file = args.train_file
         if not os.path.isabs(train_file):
             train_file = os.path.join(_PROJECT_ROOT, train_file)
@@ -313,6 +346,19 @@ def main() -> None:
             sys.exit(1)
         cfg.train_company_path = train_file
         logger.info("--train-file override: %s", train_file)
+    if args.test_file:
+        test_file = args.test_file
+        if not os.path.isabs(test_file):
+            test_file = os.path.join(_PROJECT_ROOT, test_file)
+        test_file = os.path.normpath(test_file)
+        if not os.path.exists(test_file):
+            logger.error("--test-file not found: %s", test_file)
+            sys.exit(1)
+        cfg.test_path = test_file
+        logger.info("--test-file override: %s", test_file)
+    if args.open_labels:
+        cfg.open_label_mode = True
+        logger.info("--open-labels: dynamic label mode enabled")
 
     # Create output directories now that all overrides are applied.
     cfg.ensure_output_dirs()
@@ -331,7 +377,8 @@ def main() -> None:
     logger.info("  batch_size_train  = %d", cfg.batch_size_train)
     logger.info("  eval_thresholds   = %s", cfg.eval_thresholds)
     logger.info("  train_file        = %s", os.path.basename(cfg.train_company_path))
-    logger.info("  test_path         = %s", cfg.test_path)
+    logger.info("  test_file         = %s", os.path.basename(cfg.test_path))
+    logger.info("  open_label_mode   = %s", cfg.open_label_mode)
     logger.info("  run_dir           = %s", cfg.run_dir)
 
     # -----------------------------------------------------------------------

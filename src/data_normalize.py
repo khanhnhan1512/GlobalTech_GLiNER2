@@ -205,6 +205,26 @@ def normalise_synthetic_file(
 # Public API
 # ---------------------------------------------------------------------------
 
+def _passthrough_example(
+    example: Dict[str, Any],
+    source_file: str,
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Return example as-is (no label mapping). Used for open_label_mode."""
+    text: str = example.get("input", "")
+    output: Dict[str, Any] = example.get("output", {})
+    raw_entities: Dict[str, List[str]] = output.get("entities", {})
+    audit: Dict[str, Any] = {
+        "source_file": source_file,
+        "input_preview": text[:120],
+        "raw_labels": list(raw_entities.keys()),
+        "mappings": {k: k for k in raw_entities},
+        "unknown": [],
+        "dropped": False,
+        "note": "open_label_mode – no normalisation applied",
+    }
+    return example, audit
+
+
 def normalise_and_merge(cfg: PipelineConfig) -> NormaliseResult:
     """Full normalisation + merge pipeline.
 
@@ -222,17 +242,17 @@ def normalise_and_merge(cfg: PipelineConfig) -> NormaliseResult:
 
     merged: List[Dict[str, Any]] = []
 
-    # --- Company data (canonical, no normalisation needed) ---
+    # --- Company/primary training data ---
     if os.path.exists(cfg.train_company_path):
         company_examples = _load_jsonl(cfg.train_company_path)
         merged.extend(company_examples)
         result.source_files.append(cfg.train_company_path)
         result.total_source_examples += len(company_examples)
         logger.info(
-            "Loaded %d company training examples from %s",
+            "Loaded %d training examples from %s",
             len(company_examples), cfg.train_company_path,
         )
-        # Audit records for company data (already canonical)
+        note = "open_label_mode – passthrough" if cfg.open_label_mode else "company data – no normalisation applied"
         for ex in company_examples:
             audit_records.append({
                 "source_file": os.path.basename(cfg.train_company_path),
@@ -241,25 +261,32 @@ def normalise_and_merge(cfg: PipelineConfig) -> NormaliseResult:
                 "mappings": {},
                 "unknown": [],
                 "dropped": False,
-                "note": "company data – no normalisation applied",
+                "note": note,
             })
     else:
-        logger.warning("Company train file not found: %s", cfg.train_company_path)
+        logger.warning("Train file not found: %s", cfg.train_company_path)
 
-    # --- Synthetic data (needs normalisation) ---
+    # --- Synthetic data (needs normalisation, skipped in open_label_mode) ---
     for syn_path in cfg.train_synthetic_paths:
         if not os.path.exists(syn_path):
             logger.warning("Synthetic file not found (skipping): %s", syn_path)
             continue
-        raw_count_before = result.total_source_examples
         raw_examples = _load_jsonl(syn_path)
         result.total_source_examples += len(raw_examples)
         result.source_files.append(syn_path)
 
-        normalised = normalise_synthetic_file(
-            syn_path, mapping_counts, unknown_labels, audit_records
-        )
-        merged.extend(normalised)
+        if cfg.open_label_mode:
+            source_name = os.path.basename(syn_path)
+            for ex in raw_examples:
+                norm, audit = _passthrough_example(ex, source_name)
+                audit_records.append(audit)
+                merged.append(norm)
+            logger.info("%s: %d examples (open_label_mode passthrough)", source_name, len(raw_examples))
+        else:
+            normalised = normalise_synthetic_file(
+                syn_path, mapping_counts, unknown_labels, audit_records
+            )
+            merged.extend(normalised)
 
     # --- Shuffle for training ---
     random.seed(cfg.random_seed)
