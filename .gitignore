@@ -2,6 +2,7 @@
 /output
 .claude/
 .cursor/
+/plans
 
 *.cpython-310.pyc
 # config files

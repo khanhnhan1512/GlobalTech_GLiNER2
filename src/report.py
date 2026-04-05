@@ -14,6 +14,7 @@ and Phase 3 (fine-tuned) evaluation results, including:
 
 from __future__ import annotations
 
+import csv
 import json
 import logging
 import os
@@ -380,6 +381,341 @@ def _footer() -> str:
     return """---
 *Báo cáo được tạo tự động bởi pipeline GLiNER2 Vietnamese NER.*
 """
+
+
+# ---------------------------------------------------------------------------
+# CSV export
+# ---------------------------------------------------------------------------
+
+def _count_train_freq(train_path: Optional[str]) -> Dict[str, int]:
+    """Count entity-type occurrences in a .jsonl training file.
+
+    Supports two formats:
+    - GLiNER2 span format: {"entities": [{"label": "PERSON", ...}, ...]}
+    - Qwen SFT format:     {"output": {"entities": {"PERSON": ["span1", ...], ...}}}
+
+    Returns a dict mapping entity_type → number of entity spans (not examples).
+    Returns empty dict if train_path is None or file doesn't exist.
+    """
+    if not train_path or not os.path.exists(train_path):
+        return {}
+    freq: Dict[str, int] = {}
+    with open(train_path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            # Qwen SFT format: output.entities is a dict {label: [spans]}
+            qwen_ents = obj.get("output", {}).get("entities", None)
+            if isinstance(qwen_ents, dict):
+                for label, spans in qwen_ents.items():
+                    freq[label] = freq.get(label, 0) + (len(spans) if isinstance(spans, list) else 1)
+            else:
+                # GLiNER2 format: entities is a list of dicts with "label" key
+                for ent in obj.get("entities", []):
+                    label = ent.get("label", "")
+                    if label:
+                        freq[label] = freq.get(label, 0) + 1
+    return freq
+
+
+def generate_csv_report(
+    result_path: str,
+    output_path: str,
+    train_path: Optional[str] = None,
+    top_n: int = 5,
+) -> str:
+    """Generate a CSV summary report from a phase result JSON.
+
+    The CSV contains three sections separated by blank rows:
+
+    Section 1 — Overall Summary (1 data row)
+        run_id, model_name, best_threshold, micro_precision, micro_recall,
+        micro_f1, macro_f1, total_tp, total_fp, total_fn, num_examples
+
+    Section 2 — Top-N labels by F1 (top_n data rows)
+        rank, group, entity_type, precision, recall, f1, tp, fp, fn,
+        train_freq, train_pct
+
+    Section 3 — Bottom-N labels by F1 (top_n data rows, same columns)
+
+    Parameters
+    ----------
+    result_path : path to a phase result JSON (phase3_results.json or
+                  phase_qwen_results.json)
+    output_path : where to write the CSV file
+    train_path  : optional path to the merged .jsonl training file used for
+                  this run — enables train_freq and train_pct columns
+    top_n       : number of top / bottom labels to include (default 5)
+
+    Returns
+    -------
+    The absolute path of the written CSV file.
+    """
+    data = _load_json(result_path)
+    if data is None:
+        raise FileNotFoundError(f"Result file not found: {result_path}")
+
+    best = data.get("best_result", {})
+    best_thresh = data.get("best_threshold", 0.0)
+    per_type: List[Dict[str, Any]] = best.get("per_type", [])
+
+    # Train frequency
+    train_freq = _count_train_freq(train_path)
+    total_train_spans = sum(train_freq.values()) or 1  # avoid division by zero
+
+    # Sort per_type by f1 descending
+    sorted_by_f1 = sorted(per_type, key=lambda x: x.get("f1", 0.0), reverse=True)
+    top_labels = sorted_by_f1[:top_n]
+    bottom_labels = list(reversed(sorted_by_f1[-top_n:])) if len(sorted_by_f1) >= top_n else list(reversed(sorted_by_f1))
+
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+
+    run_id = os.path.basename(os.path.dirname(result_path))
+
+    with open(output_path, "w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.writer(f)
+
+        # ------------------------------------------------------------------
+        # Section 1: Overall summary
+        # ------------------------------------------------------------------
+        writer.writerow([
+            "run_id", "model_name", "best_threshold",
+            "micro_precision", "micro_recall", "micro_f1", "macro_f1",
+            "total_tp", "total_fp", "total_fn", "num_examples",
+        ])
+        writer.writerow([
+            run_id,
+            data.get("model_name", ""),
+            best_thresh,
+            f"{best.get('micro_precision', 0):.4f}",
+            f"{best.get('micro_recall', 0):.4f}",
+            f"{best.get('micro_f1', 0):.4f}",
+            f"{best.get('macro_f1', 0):.4f}",
+            best.get("total_tp", 0),
+            best.get("total_fp", 0),
+            best.get("total_fn", 0),
+            data.get("num_examples", 0),
+        ])
+
+        writer.writerow([])  # blank separator
+
+        # ------------------------------------------------------------------
+        # Section 2 & 3: Top-N / Bottom-N labels
+        # ------------------------------------------------------------------
+        label_header = [
+            "rank", "group", "entity_type",
+            "precision", "recall", "f1",
+            "tp", "fp", "fn",
+            "train_freq", "train_pct",
+        ]
+        writer.writerow(label_header)
+
+        def _label_row(rank: int, group: str, m: Dict[str, Any]) -> List:
+            etype = m.get("entity_type", "")
+            freq = train_freq.get(etype, 0)
+            pct = freq / total_train_spans * 100 if train_freq else ""
+            return [
+                rank,
+                group,
+                etype,
+                f"{m.get('precision', 0):.4f}",
+                f"{m.get('recall', 0):.4f}",
+                f"{m.get('f1', 0):.4f}",
+                m.get("tp", 0),
+                m.get("fp", 0),
+                m.get("fn", 0),
+                freq if train_freq else "",
+                f"{pct:.2f}%" if train_freq else "",
+            ]
+
+        for i, m in enumerate(top_labels, start=1):
+            writer.writerow(_label_row(i, "TOP", m))
+
+        writer.writerow([])  # blank separator between top and bottom
+
+        for i, m in enumerate(bottom_labels, start=1):
+            writer.writerow(_label_row(i, "BOTTOM", m))
+
+    logger.info("CSV report written to %s", output_path)
+    return output_path
+
+
+# ---------------------------------------------------------------------------
+# Multi-config comparison report
+# ---------------------------------------------------------------------------
+
+def _section_multi_comparison(configs: List[Dict[str, Any]]) -> str:
+    """Build N-way comparison table from multiple result sets."""
+    if not configs:
+        return ""
+
+    names = [c.get("label", c.get("model_name", "Unknown")) for c in configs]
+    bests = [c.get("best_result", {}) for c in configs]
+
+    header = "| Chỉ số | " + " | ".join(f"**{n}**" for n in names) + " |"
+    sep = "|--------|" + "|".join("-" * max(len(n) + 4, 10) for n in names) + "|"
+
+    metrics = [
+        ("micro-Precision", "micro_precision"),
+        ("micro-Recall", "micro_recall"),
+        ("**micro-F1**", "micro_f1"),
+        ("macro-F1", "macro_f1"),
+    ]
+
+    rows = []
+    for label, key in metrics:
+        vals = [b.get(key, 0.0) for b in bests]
+        best_val = max(vals) if vals else 0
+        cells = []
+        for v in vals:
+            s = _fmt(v)
+            if v == best_val and v > 0:
+                s = f"**{s}**"
+            cells.append(s)
+        rows.append(f"| {label} | " + " | ".join(cells) + " |")
+
+    all_types: set = set()
+    for b in bests:
+        for m in b.get("per_type", []):
+            all_types.add(m["entity_type"])
+
+    type_data: Dict[str, Dict[str, float]] = {}
+    for idx, b in enumerate(bests):
+        for m in b.get("per_type", []):
+            et = m["entity_type"]
+            if et not in type_data:
+                type_data[et] = {}
+            type_data[et][names[idx]] = m.get("f1", 0.0)
+
+    type_header = "| Nhãn | " + " | ".join(names) + " | Tốt nhất |"
+    type_sep = "|------|" + "|".join("-" * max(len(n), 6) for n in names) + "|----------|"
+
+    type_rows = []
+    for et in sorted(all_types):
+        vals = [type_data.get(et, {}).get(n, 0.0) for n in names]
+        best_val = max(vals) if vals else 0
+        best_name = names[vals.index(best_val)] if vals and best_val > 0 else "-"
+        cells = []
+        for v in vals:
+            s = _fmt(v)
+            if v == best_val and v > 0:
+                s = f"**{s}**"
+            cells.append(s)
+        type_rows.append(f"| `{et}` | " + " | ".join(cells) + f" | {best_name} |")
+
+    nl = "\n"
+    return f"""## So sánh Đa Cấu hình
+
+### Chỉ số tổng hợp
+
+{header}
+{sep}
+{nl.join(rows)}
+
+### So sánh F1 theo loại thực thể
+
+{type_header}
+{type_sep}
+{nl.join(type_rows)}
+
+---
+"""
+
+
+def _section_resource_comparison(configs: List[Dict[str, Any]]) -> str:
+    """Build resource/cost comparison table."""
+    names = [c.get("label", c.get("model_name", "Unknown")) for c in configs]
+
+    header = "| Tiêu chí | " + " | ".join(names) + " |"
+    sep = "|----------|" + "|".join("-" * max(len(n), 8) for n in names) + "|"
+
+    aspects = [
+        ("Cần fine-tuning?", lambda c: "Không" if "llm" in c.get("phase", "").lower() else "Có (LoRA)"),
+        ("Thiết bị inference", lambda c: "API (cloud)" if "llm" in c.get("phase", "").lower() else "GPU (local)"),
+        ("Tất định (deterministic)?", lambda c: "Không" if "llm" in c.get("phase", "").lower() else "Có"),
+        ("Hoạt động offline?", lambda c: "Không" if "llm" in c.get("phase", "").lower() else "Có"),
+    ]
+
+    rows = []
+    for label, fn in aspects:
+        cells = [fn(c) for c in configs]
+        rows.append(f"| {label} | " + " | ".join(cells) + " |")
+
+    nl = "\n"
+    return f"""### So sánh Tài nguyên
+
+{header}
+{sep}
+{nl.join(rows)}
+
+---
+"""
+
+
+def generate_comparison_report(
+    result_paths: List[str],
+    output_path: str,
+    labels: Optional[List[str]] = None,
+) -> str:
+    """Generate a comparison report from multiple result JSON files.
+
+    Parameters
+    ----------
+    result_paths : list of paths to result JSON files
+    output_path  : where to save the comparison report
+    labels       : optional display names for each config (auto-derived if None)
+
+    Returns
+    -------
+    The generated markdown string.
+    """
+    configs = []
+    for i, path in enumerate(result_paths):
+        data = _load_json(path)
+        if data is None:
+            logger.warning("Skipping missing result: %s", path)
+            continue
+        if labels and i < len(labels):
+            data["label"] = labels[i]
+        else:
+            data["label"] = data.get("model_name", os.path.basename(path))
+        configs.append(data)
+
+    if not configs:
+        raise FileNotFoundError("No valid result files found for comparison.")
+
+    now = datetime.now().strftime("%d/%m/%Y %H:%M")
+    header_section = f"""# Báo cáo So sánh Đa Cấu hình NER
+
+| Thông tin | Giá trị |
+|-----------|---------|
+| **Ngày tạo** | {now} |
+| **Số cấu hình** | {len(configs)} |
+| **Ngôn ngữ dữ liệu** | Tiếng Việt |
+
+---
+"""
+
+    sections = [
+        header_section,
+        _section_multi_comparison(configs),
+        _section_resource_comparison(configs),
+        _footer(),
+    ]
+
+    report_md = "\n".join(sections)
+
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+    with open(output_path, "w", encoding="utf-8") as f:
+        f.write(report_md)
+
+    logger.info("Comparison report written to %s", output_path)
+    return report_md
 
 
 # ---------------------------------------------------------------------------

@@ -232,6 +232,73 @@ LABEL_MAP: Dict[str, str] = {
     "ung_dung": "ORGANIZATION",
     "dịch_vụ": "ORGANIZATION",
     "dich_vu": "ORGANIZATION",
+    # --- gen_v3 / spaCy-style labels (missing from earlier versions) ---
+    "TIME": "DATETIME",        # spaCy TIME → DATETIME
+    "DATE": "DATETIME",        # spaCy DATE → DATETIME
+    "MONEY": "QUANTITY",       # monetary amounts → QUANTITY
+    "PERCENT": "QUANTITY",     # percentages → QUANTITY
+    "PERCENTAGE": "QUANTITY",  # alternate spelling
+    "CARDINAL": "QUANTITY",    # cardinal numbers → QUANTITY
+    "ORDINAL": "QUANTITY",     # ordinal numbers → QUANTITY
+    "ORG": "ORGANIZATION",     # spaCy ORG → ORGANIZATION
+    "GPE": "LOCATION",         # geopolitical entity → LOCATION
+    "FAC": "LOCATION",         # facility → LOCATION
+    "FACILITY": "LOCATION",    # facility (long form) → LOCATION
+    "LOC": "LOCATION",         # spaCy LOC → LOCATION
+    "NORP": "ORGANIZATION",    # nationality/religious/political group → ORGANIZATION
+    "PRODUCT": "ORGANIZATION", # named product → ORGANIZATION
+    "WORK_OF_ART": "EVENT",    # named works → EVENT
+    "JOB_TITLE": "ROLE",       # job title → ROLE
+    "JOB": "ROLE",             # job → ROLE
+    "TITLE": "ROLE",           # title → ROLE
+    "POSITION": "ROLE",        # position → ROLE
+    "PHONE": "QUANTITY",       # phone numbers → QUANTITY
+    "PHONE_NUMBER": "QUANTITY",
+    "EMAIL": "QUANTITY",       # email addresses → QUANTITY
+    "ID": "QUANTITY",          # ID numbers → QUANTITY
+    "ID_CARD": "QUANTITY",
+    "ID_NUMBER": "QUANTITY",
+    "CARD_ID": "QUANTITY",
+    "CARD": "QUANTITY",
+    "NUMBER": "QUANTITY",
+    "DOCUMENT": "LAW",         # legal documents → LAW
+    "DOCUMENT_ID": "LAW",
+    "DOCUMENT_NUMBER": "LAW",
+    "DECISION": "LAW",
+    "DECISION_NUMBER": "LAW",
+    "CONTRACT": "LAW",
+    "CONTRACT_NUMBER": "LAW",
+    "CODE": "LAW",
+    "CASE_ID": "LAW",
+    "CASE_NUMBER": "LAW",
+    "CASE": "LAW",
+    "DRUG": "DISEASE",         # drug/medicine names → DISEASE context
+    "MEDICATION": "DISEASE",
+    "MEDICINE": "DISEASE",
+    "DISEASE": "DISEASE",
+    "PROCEDURE": "DISEASE",    # medical procedures → DISEASE context
+    "TREATMENT": "DISEASE",
+    "SYMPTOM": "DISEASE",
+    "MEDICAL_CONDITION": "DISEASE",
+    "MISC": "ORGANIZATION",    # miscellaneous named entities → ORGANIZATION fallback
+    "LANGUAGE": "ORGANIZATION",
+    "NATIONALITY": "ORGANIZATION",
+    "COUNTRY": "LOCATION",
+    "CITY": "LOCATION",
+    "ADDRESS": "LOCATION",
+    "ROAD_NAME": "LOCATION",
+    "STREET": "LOCATION",
+    "URL": "QUANTITY",
+    "DURATION": "DATETIME",
+    "YEAR": "DATETIME",
+    "CURRENCY": "QUANTITY",
+    "MONETARY": "QUANTITY",
+    "MEASUREMENT": "QUANTITY",
+    "MEASURE": "QUANTITY",
+    "DISTANCE": "QUANTITY",
+    "UNIT": "QUANTITY",
+    "DECIMAL": "QUANTITY",
+    "AMOUNT": "QUANTITY",
 }
 
 
@@ -305,6 +372,89 @@ class PipelineConfig:
     Required when using datasets with variable label schemas (e.g. train_open_v1.jsonl).
     """
 
+    # --- Encoder override (Approach A) ---
+    encoder_override: str = ""
+    """Override the encoder model inside GLiNER2 (e.g. 'vinai/phobert-base-v2',
+    'xlm-roberta-base'). When set, builds GLiNER2 from scratch with this
+    encoder and randomly initialised heads — fine-tuning is required.
+    Leave empty to use the standard GLiNER2 checkpoint.
+    """
+
+    # --- Qwen local fine-tuned NER (Approach C) ---
+    qwen_enabled: bool = False
+    """Enable Qwen fine-tuned NER evaluation."""
+
+    qwen_model: str = "Qwen/Qwen2.5-1.5B-Instruct"
+    """Base Qwen2.5 model HuggingFace ID for fine-tuning and inference."""
+
+    qwen_epochs: int = 3
+    """Number of SFT epochs for Qwen fine-tuning."""
+
+    qwen_batch_size: int = 2
+    """Per-device batch size for Qwen fine-tuning."""
+
+    qwen_grad_accum: int = 4
+    """Gradient accumulation steps (effective batch = qwen_batch_size * qwen_grad_accum)."""
+
+    qwen_lr: float = 2e-4
+    """Learning rate for Qwen SFT."""
+
+    qwen_lora_r: int = 16
+    """LoRA rank for Qwen adapter."""
+
+    qwen_lora_alpha: float = 32.0
+    """LoRA alpha scaling for Qwen adapter."""
+
+    qwen_lora_dropout: float = 0.05
+    """LoRA dropout for Qwen adapter."""
+
+    qwen_lora_target_modules: List[str] = field(
+        default_factory=lambda: ["q_proj", "k_proj", "v_proj", "o_proj",
+                                  "gate_proj", "up_proj", "down_proj"]
+    )
+    """Qwen linear layers to attach LoRA adapters to."""
+
+    qwen_max_seq_length: int = 512
+    """Max token length for SFT packing / truncation.
+
+    512 is sufficient for train_open_10k.jsonl:
+      - p95 text length ~118 words ≈ 170 tokens
+      - per-example label list ≈ 150 tokens (positive + ~10 distractors)
+      - JSON output ≈ 120 tokens
+      - Total p95 ≈ 440 tokens → 512 covers >99% of examples
+    Reduces activation VRAM ~40% vs 1024, enabling batch=2 on RTX 3070 (8 GB).
+    Override: cfg.qwen_max_seq_length = 1024 if longer sequences needed.
+    """
+
+    qwen_max_train_samples: int = 0
+    """Max training examples for Qwen SFT. 0 = use all examples.
+    Useful for large datasets (e.g. train_open_10k.jsonl with 268k rows).
+    Subsample is random (seeded by random_seed) → written to train_qwen_sampled.jsonl.
+    CLI: --qwen-max-samples 30000
+    """
+
+    qwen_inference_batch_size: int = 8
+    """Batch size for QwenNERBackend inference."""
+
+    # --- LLM NER (Approach B) ---
+    llm_enabled: bool = False
+    """Enable LLM-based NER evaluation (Phase 1b)."""
+
+    llm_model: str = "qwen/qwen3-30b-a3b-instruct-2507"
+    """OpenRouter / OpenAI-compatible model identifier."""
+
+    llm_base_url: str = "https://openrouter.ai/api/v1"
+    """API base URL for the LLM backend."""
+
+    llm_api_key_env: str = "OPENROUTER_API_KEY"
+    """Environment variable name containing the API key."""
+
+    llm_concurrency: int = 10
+    """Max concurrent API requests for LLM NER."""
+
+    llm_temperature: float = 0.0
+    """Sampling temperature for LLM NER (0.0 = deterministic)."""
+
     # --- Shared paths (same across all runs) ---
     test_path: str = TEST_COMPANY_PATH
     train_company_path: str = TRAIN_COMPANY_PATH
@@ -320,6 +470,12 @@ class PipelineConfig:
     merged_train_path: str = ""
     normalize_audit_path: str = ""
     phase3_results_path: str = ""
+    phase3_csv_path: str = ""
+    phase1b_llm_results_path: str = ""
+    phase_qwen_results_path: str = ""
+    phase_qwen_csv_path: str = ""
+    comparison_report_path: str = ""
+    qwen_adapter_dir: str = ""
     report_path: str = ""
     finetuned_model_dir: str = ""
     lora_adapter_dir: str = ""
@@ -342,6 +498,18 @@ class PipelineConfig:
             self.normalize_audit_path = os.path.join(rd, "normalize_audit.jsonl")
         if not self.phase3_results_path:
             self.phase3_results_path = os.path.join(rd, "phase3_results.json")
+        if not self.phase3_csv_path:
+            self.phase3_csv_path = os.path.join(rd, "phase3_results.csv")
+        if not self.phase1b_llm_results_path:
+            self.phase1b_llm_results_path = os.path.join(rd, "phase1b_llm_results.json")
+        if not self.phase_qwen_results_path:
+            self.phase_qwen_results_path = os.path.join(rd, "phase_qwen_results.json")
+        if not self.phase_qwen_csv_path:
+            self.phase_qwen_csv_path = os.path.join(rd, "phase_qwen_results.csv")
+        if not self.qwen_adapter_dir:
+            self.qwen_adapter_dir = os.path.join(rd, "qwen_adapter")
+        if not self.comparison_report_path:
+            self.comparison_report_path = os.path.join(rd, "comparison_report.md")
         if not self.report_path:
             self.report_path = os.path.join(rd, "report_vi.md")
         if not self.finetuned_model_dir:

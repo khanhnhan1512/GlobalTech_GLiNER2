@@ -27,12 +27,22 @@ Usage
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import logging
 import os
 import sys
 import time
 from typing import Optional
+
+# ---------------------------------------------------------------------------
+# Windows UTF-8 fix — GLiNER2 prints emoji; cp1252 console crashes without this
+# ---------------------------------------------------------------------------
+
+if sys.stdout.encoding and sys.stdout.encoding.lower() not in ("utf-8", "utf8"):
+    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+if sys.stderr.encoding and sys.stderr.encoding.lower() not in ("utf-8", "utf8"):
+    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
 
 # ---------------------------------------------------------------------------
 # Path setup — allow running from any directory
@@ -47,14 +57,26 @@ for _p in [_SRC_DIR, _GLINER2_PKG]:
         sys.path.insert(0, _p)
 
 # ---------------------------------------------------------------------------
-# Logging
+# Logging — console + file (main.log at project root)
 # ---------------------------------------------------------------------------
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s — %(message)s",
-    datefmt="%H:%M:%S",
-)
+_LOG_FILE = os.path.join(_PROJECT_ROOT, "main.log")
+_LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s — %(message)s"
+_LOG_DATEFMT = "%H:%M:%S"
+
+_root_logger = logging.getLogger()
+_root_logger.setLevel(logging.INFO)
+
+# Console handler (same as before)
+_console_handler = logging.StreamHandler()
+_console_handler.setFormatter(logging.Formatter(_LOG_FORMAT, datefmt=_LOG_DATEFMT))
+_root_logger.addHandler(_console_handler)
+
+# File handler — appends to main.log, rotates on each run via separator
+_file_handler = logging.FileHandler(_LOG_FILE, encoding="utf-8")
+_file_handler.setFormatter(logging.Formatter(_LOG_FORMAT, datefmt=_LOG_DATEFMT))
+_root_logger.addHandler(_file_handler)
+
 logger = logging.getLogger("run_pipeline")
 
 # ---------------------------------------------------------------------------
@@ -71,6 +93,7 @@ from data_normalize import normalise_and_merge, split_train_val, print_normalise
 from evaluate import evaluate, save_results, load_results, print_evaluation_summary  # noqa: E402
 from train import load_base_model, load_finetuned_model, finetune  # noqa: E402
 from report import generate_report  # noqa: E402
+from model_factory import load_model_for_pipeline, build_gliner2_with_encoder, load_llm_backend, load_qwen_backend  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -100,7 +123,7 @@ def run_phase1(cfg: PipelineConfig, model=None):
     """Phase 1 — Baseline evaluation."""
     with _Timer("Phase 1: Baseline Evaluation"):
         if model is None:
-            model = load_base_model(cfg)
+            model = load_model_for_pipeline(cfg)
 
         entity_types = extract_labels_from_data(cfg.test_path) if cfg.open_label_mode else CANONICAL_LABELS
         if cfg.open_label_mode:
@@ -120,6 +143,117 @@ def run_phase1(cfg: PipelineConfig, model=None):
         print_evaluation_summary(result)
 
     return model, result
+
+
+def run_phase1b(cfg: PipelineConfig):
+    """Phase 1b — LLM NER evaluation."""
+    with _Timer("Phase 1b: LLM NER Evaluation"):
+        from dotenv import load_dotenv
+        load_dotenv()
+
+        client = load_llm_backend(cfg, descriptions=STANDARD_DESCRIPTIONS)
+
+        entity_types = extract_labels_from_data(cfg.test_path) if cfg.open_label_mode else CANONICAL_LABELS
+        if cfg.open_label_mode:
+            logger.info("open_label_mode: using %d labels from test data", len(entity_types))
+
+        result = evaluate(
+            model=client,
+            data_path=cfg.test_path,
+            entity_types=entity_types,
+            thresholds=[0.0],  # LLM has no confidence — single pass
+            batch_size=cfg.batch_size_inference,
+            phase="phase1b_llm",
+            model_name=cfg.llm_model,
+        )
+
+        save_results(result, cfg.phase1b_llm_results_path)
+        print_evaluation_summary(result)
+        client.close()
+
+    return result
+
+
+def run_phase_qwen_train(cfg: PipelineConfig, train_path: str, val_path: str) -> str:
+    """Qwen Phase A — Fine-tune Qwen2.5 with QLoRA for NER."""
+    with _Timer("Qwen Phase A: QLoRA Fine-tuning"):
+        from qwen_train import finetune_qwen
+        import random as _random
+
+        # --- Optional subsampling (train + val proportionally) ---
+        if cfg.qwen_max_train_samples > 0:
+            def _subsample_file(src_path: str, dst_path: str, n: int, seed: int) -> int:
+                with open(src_path, "r", encoding="utf-8") as _f:
+                    all_lines = [l for l in _f if l.strip()]
+                original = len(all_lines)
+                if original <= n:
+                    return original
+                _random.seed(seed)
+                sampled = _random.sample(all_lines, n)
+                with open(dst_path, "w", encoding="utf-8") as _f:
+                    _f.writelines(sampled)
+                return original
+
+            # Subsample train
+            sampled_train = os.path.join(cfg.run_dir, "train_qwen_sampled.jsonl")
+            orig_train = _subsample_file(train_path, sampled_train, cfg.qwen_max_train_samples, cfg.random_seed)
+            if orig_train > cfg.qwen_max_train_samples:
+                logger.info("Train: subsampled %d → %d (seed=%d)", orig_train, cfg.qwen_max_train_samples, cfg.random_seed)
+                train_path = sampled_train
+
+            # Subsample val proportionally (same ratio as train subsample)
+            val_n = max(500, int(cfg.qwen_max_train_samples * cfg.val_ratio))
+            sampled_val = os.path.join(cfg.run_dir, "val_qwen_sampled.jsonl")
+            orig_val = _subsample_file(val_path, sampled_val, val_n, cfg.random_seed + 1)
+            if orig_val > val_n:
+                logger.info("Val: subsampled %d → %d", orig_val, val_n)
+                val_path = sampled_val
+
+        # entity_types passed here is only the fallback for empty examples;
+        # _load_jsonl_as_chat_dataset builds per-example label lists from the data itself.
+        entity_types = extract_labels_from_data(train_path)
+        if not entity_types:
+            entity_types = CANONICAL_LABELS
+        logger.info("Qwen train: %d unique labels found in %s", len(entity_types), train_path)
+        adapter_dir = finetune_qwen(cfg, train_path, val_path, entity_types=entity_types)
+    return adapter_dir
+
+
+def run_phase_qwen_eval(cfg: PipelineConfig) -> dict:
+    """Qwen Phase B — Evaluate fine-tuned Qwen NER on test set."""
+    with _Timer("Qwen Phase B: Evaluation"):
+        backend = load_qwen_backend(cfg)
+
+        # Always derive entity types from the actual test data so eval labels
+        # always match what the test set contains — no hardcoded canonical list.
+        entity_types = extract_labels_from_data(cfg.test_path)
+        if not entity_types:
+            entity_types = CANONICAL_LABELS
+        logger.info("Qwen eval: %d unique labels from test data", len(entity_types))
+
+        result = evaluate(
+            model=backend,
+            data_path=cfg.test_path,
+            entity_types=entity_types,
+            thresholds=[0.0],  # generative model has no threshold
+            batch_size=cfg.qwen_inference_batch_size,
+            phase="phase_qwen",
+            model_name=cfg.qwen_model + " (fine-tuned)",
+        )
+
+        save_results(result, cfg.phase_qwen_results_path)
+        print_evaluation_summary(result)
+        backend.close()
+
+        from report import generate_csv_report
+        generate_csv_report(
+            result_path=cfg.phase_qwen_results_path,
+            output_path=cfg.phase_qwen_csv_path,
+            train_path=cfg.merged_train_path,
+        )
+        logger.info("Qwen CSV report: %s", cfg.phase_qwen_csv_path)
+
+    return result
 
 
 def run_phase2(cfg: PipelineConfig):
@@ -174,7 +308,7 @@ def run_phase3b(cfg: PipelineConfig, model=None):
 
 
 def run_phase4(cfg: PipelineConfig, norm_result=None):
-    """Phase 4 — Vietnamese Markdown report generation."""
+    """Phase 4 — Vietnamese Markdown report + CSV generation."""
     with _Timer("Phase 4: Report Generation"):
         report_md = generate_report(
             phase1_path=cfg.phase1_results_path,
@@ -186,6 +320,14 @@ def run_phase4(cfg: PipelineConfig, norm_result=None):
         )
         logger.info("Report saved to: %s", cfg.report_path)
         _print_report_preview(report_md)
+
+        from report import generate_csv_report
+        generate_csv_report(
+            result_path=cfg.phase3_results_path,
+            output_path=cfg.phase3_csv_path,
+            train_path=cfg.merged_train_path,
+        )
+        logger.info("CSV report: %s", cfg.phase3_csv_path)
 
 
 def _print_report_preview(md: str, max_lines: int = 30) -> None:
@@ -309,6 +451,118 @@ def parse_args() -> argparse.Namespace:
             "Also bypasses LABEL_MAP normalisation for training data."
         ),
     )
+
+    # --- Encoder override (Approach A) ---
+    parser.add_argument(
+        "--encoder",
+        default=None,
+        metavar="ENCODER",
+        help=(
+            "Override the encoder model inside GLiNER2 "
+            "(e.g. 'vinai/phobert-base-v2', 'xlm-roberta-base'). "
+            "Builds GLiNER2 from scratch with this encoder and random head weights. "
+            "Fine-tuning is required for meaningful results."
+        ),
+    )
+
+    # --- LLM NER (Approach B) ---
+    parser.add_argument(
+        "--llm",
+        action="store_true",
+        help="Enable LLM NER evaluation via OpenRouter API (Phase 1b).",
+    )
+    parser.add_argument(
+        "--llm-only",
+        action="store_true",
+        help="Run only LLM evaluation + report. Skip all GLiNER2 phases.",
+    )
+    parser.add_argument(
+        "--llm-model",
+        default=None,
+        metavar="MODEL",
+        help="OpenRouter model ID for LLM NER (default: qwen/qwen3-30b-a3b-instruct-2507).",
+    )
+    parser.add_argument(
+        "--llm-base-url",
+        default=None,
+        metavar="URL",
+        help="API base URL for LLM NER (default: OpenRouter).",
+    )
+    parser.add_argument(
+        "--llm-concurrency",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Max concurrent API requests for LLM NER (default: 10).",
+    )
+
+    # --- Qwen local fine-tuned NER (Approach C) ---
+    parser.add_argument(
+        "--qwen",
+        action="store_true",
+        help=(
+            "Enable Qwen fine-tuned NER. Fine-tunes Qwen2.5-1.5B-Instruct with QLoRA "
+            "on the training data, then evaluates on the test set alongside GLiNER2."
+        ),
+    )
+    parser.add_argument(
+        "--qwen-model",
+        default=None,
+        metavar="MODEL",
+        help="Qwen base model HuggingFace ID (default: Qwen/Qwen2.5-1.5B-Instruct).",
+    )
+    parser.add_argument(
+        "--qwen-only",
+        action="store_true",
+        help="Run only Qwen fine-tune + eval. Skip all GLiNER2 phases.",
+    )
+    parser.add_argument(
+        "--qwen-eval-only",
+        action="store_true",
+        help=(
+            "Skip Qwen fine-tuning; load existing adapter from <run_dir>/qwen_adapter/best/ "
+            "and run evaluation only. Requires --run-id pointing to an existing run."
+        ),
+    )
+
+    parser.add_argument(
+        "--qwen-seq-len",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Override qwen_max_seq_length (default: 512). Use 384 for faster training on open_10k.",
+    )
+    parser.add_argument(
+        "--qwen-epochs",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Override number of Qwen SFT epochs (default: cfg.qwen_epochs=3).",
+    )
+    parser.add_argument(
+        "--qwen-max-samples",
+        type=int,
+        default=None,
+        metavar="N",
+        help=(
+            "Subsample Qwen training data to at most N examples before fine-tuning. "
+            "0 or omitted = use all examples. "
+            "Recommended: 30000 for RTX 3070 (~35 min/epoch vs 4-6 hr for full 268k). "
+            "Subsample written to <run_dir>/train_qwen_sampled.jsonl for traceability."
+        ),
+    )
+
+    # --- Comparison mode ---
+    parser.add_argument(
+        "--compare",
+        nargs="+",
+        metavar="RESULT_JSON",
+        help=(
+            "Generate comparison report from multiple result JSON files. "
+            "Usage: --compare path1.json path2.json path3.json"
+        ),
+    )
+
     return parser.parse_args()
 
 
@@ -359,10 +613,40 @@ def main() -> None:
     if args.open_labels:
         cfg.open_label_mode = True
         logger.info("--open-labels: dynamic label mode enabled")
+    if args.encoder:
+        cfg.encoder_override = args.encoder
+        logger.info("--encoder override: %s", args.encoder)
+    if args.llm or args.llm_only:
+        cfg.llm_enabled = True
+    if args.llm_model:
+        cfg.llm_model = args.llm_model
+    if args.llm_base_url:
+        cfg.llm_base_url = args.llm_base_url
+    if args.llm_concurrency is not None:
+        cfg.llm_concurrency = args.llm_concurrency
+    if args.qwen or args.qwen_only or args.qwen_eval_only:
+        cfg.qwen_enabled = True
+    if args.qwen_model:
+        cfg.qwen_model = args.qwen_model
+    if args.qwen_seq_len is not None:
+        cfg.qwen_max_seq_length = args.qwen_seq_len
+        logger.info("--qwen-seq-len: %d", cfg.qwen_max_seq_length)
+    if args.qwen_epochs is not None:
+        cfg.qwen_epochs = args.qwen_epochs
+        logger.info("--qwen-epochs: %d", cfg.qwen_epochs)
+    if args.qwen_max_samples is not None:
+        cfg.qwen_max_train_samples = args.qwen_max_samples
+        logger.info("--qwen-max-samples: %d", cfg.qwen_max_train_samples)
 
     # Create output directories now that all overrides are applied.
     cfg.ensure_output_dirs()
 
+    # Mark run boundary in log file
+    _start_ts = time.strftime("%Y-%m-%d %H:%M:%S")
+    logger.info("")
+    logger.info("━" * 60)
+    logger.info("NEW RUN  started at %s", _start_ts)
+    logger.info("Log file : %s", _LOG_FILE)
     logger.info("=" * 60)
     logger.info("Run ID  : %s", cfg.run_id)
     logger.info("Run dir : %s", cfg.run_dir)
@@ -379,7 +663,93 @@ def main() -> None:
     logger.info("  train_file        = %s", os.path.basename(cfg.train_company_path))
     logger.info("  test_file         = %s", os.path.basename(cfg.test_path))
     logger.info("  open_label_mode   = %s", cfg.open_label_mode)
+    if cfg.encoder_override:
+        logger.info("  encoder_override  = %s", cfg.encoder_override)
+    if cfg.llm_enabled:
+        logger.info("  llm_model         = %s", cfg.llm_model)
+        logger.info("  llm_base_url      = %s", cfg.llm_base_url)
+        logger.info("  llm_concurrency   = %d", cfg.llm_concurrency)
+    if cfg.qwen_enabled:
+        logger.info("  qwen_model        = %s", cfg.qwen_model)
+        logger.info("  qwen_epochs       = %d", cfg.qwen_epochs)
+        logger.info("  qwen_lora_r       = %d", cfg.qwen_lora_r)
+        logger.info("  qwen_max_samples  = %s",
+                    cfg.qwen_max_train_samples if cfg.qwen_max_train_samples > 0 else "all")
     logger.info("  run_dir           = %s", cfg.run_dir)
+
+    # -----------------------------------------------------------------------
+    # --compare: generate comparison report from multiple result JSONs
+    # -----------------------------------------------------------------------
+    if args.compare:
+        logger.info("--compare: generating comparison report from %d result files.", len(args.compare))
+        from report import generate_comparison_report
+        for p in args.compare:
+            if not os.path.exists(p):
+                logger.error("Result file not found: %s", p)
+                sys.exit(1)
+        generate_comparison_report(
+            result_paths=args.compare,
+            output_path=cfg.comparison_report_path,
+        )
+        logger.info("Comparison report: %s", cfg.comparison_report_path)
+        return
+
+    # -----------------------------------------------------------------------
+    # --qwen-only: fine-tune Qwen + evaluate, skip all GLiNER2 phases
+    # -----------------------------------------------------------------------
+    if args.qwen_only:
+        logger.info("--qwen-only: running Qwen fine-tune + evaluation only.")
+        pipeline_start = time.perf_counter()
+
+        norm_result, train_split_path, val_split_path = run_phase2(cfg)
+
+        if os.path.exists(os.path.join(cfg.qwen_adapter_dir, "best")):
+            logger.info("Qwen adapter exists at %s — skipping fine-tuning.", cfg.qwen_adapter_dir)
+        else:
+            run_phase_qwen_train(cfg, train_split_path, val_split_path)
+
+        if os.path.exists(cfg.phase_qwen_results_path):
+            logger.info("Qwen results exist at %s — skipping eval.", cfg.phase_qwen_results_path)
+        else:
+            run_phase_qwen_eval(cfg)
+
+        logger.info("--qwen-only complete in %.1fs.", time.perf_counter() - pipeline_start)
+        logger.info("Results : %s", cfg.phase_qwen_results_path)
+        logger.info("Adapter : %s", cfg.qwen_adapter_dir)
+        return
+
+    # -----------------------------------------------------------------------
+    # --qwen-eval-only: load existing adapter, run Qwen eval only
+    # -----------------------------------------------------------------------
+    if args.qwen_eval_only:
+        logger.info("--qwen-eval-only: loading existing Qwen adapter for evaluation.")
+        if not os.path.isdir(cfg.qwen_adapter_dir):
+            logger.error(
+                "Qwen adapter not found: %s\n"
+                "Tip: run with --qwen first to fine-tune.",
+                cfg.qwen_adapter_dir,
+            )
+            sys.exit(1)
+        run_phase_qwen_eval(cfg)
+        logger.info("--qwen-eval-only complete.")
+        return
+
+    # -----------------------------------------------------------------------
+    # --llm-only: run only LLM evaluation + report
+    # -----------------------------------------------------------------------
+    if args.llm_only:
+        logger.info("--llm-only: running LLM NER evaluation only.")
+        pipeline_start = time.perf_counter()
+
+        if os.path.exists(cfg.phase1b_llm_results_path):
+            logger.info("Phase 1b results exist at %s — skipping.", cfg.phase1b_llm_results_path)
+        else:
+            run_phase1b(cfg)
+
+        total = time.perf_counter() - pipeline_start
+        logger.info("--llm-only complete in %.1fs.", total)
+        logger.info("Results : %s", cfg.phase1b_llm_results_path)
+        return
 
     # -----------------------------------------------------------------------
     # --eval-only: load existing adapter, run Phase 3b + Phase 4 only
@@ -437,21 +807,41 @@ def main() -> None:
     else:
         base_model, p1_result = run_phase1(cfg)
 
+    # Phase 1b: LLM NER (if --llm flag enabled)
+    if cfg.llm_enabled:
+        if os.path.exists(cfg.phase1b_llm_results_path):
+            logger.info("Phase 1b results exist at %s — skipping.", cfg.phase1b_llm_results_path)
+        else:
+            run_phase1b(cfg)
+
     if args.skip_finetune:
-        logger.info("--skip-finetune: stopping after Phase 1.")
+        logger.info("--skip-finetune: stopping after Phase 1%s.",
+                     " + 1b" if cfg.llm_enabled else "")
         logger.info("Total pipeline time: %.1fs", time.perf_counter() - pipeline_start)
         return
 
     # Phase 2: Normalise + merge
     norm_result, train_split_path, val_split_path = run_phase2(cfg)
 
-    # Phase 3a: Fine-tune (reuse loaded base model if available, else load fresh)
+    # Phase 3a: Fine-tune (use model factory for encoder override support)
     if base_model is None:
-        base_model = load_base_model(cfg)
+        base_model = load_model_for_pipeline(cfg)
     finetuned_model = run_phase3a(cfg, train_split_path, val_split_path, base_model=base_model)
 
     # Phase 3b: Re-evaluate fine-tuned model
     run_phase3b(cfg, model=finetuned_model)
+
+    # Qwen phases (if --qwen flag enabled)
+    if cfg.qwen_enabled:
+        if os.path.exists(os.path.join(cfg.qwen_adapter_dir, "best")):
+            logger.info("Qwen adapter exists — skipping fine-tuning.")
+        else:
+            run_phase_qwen_train(cfg, train_split_path, val_split_path)
+
+        if os.path.exists(cfg.phase_qwen_results_path):
+            logger.info("Qwen results exist at %s — skipping eval.", cfg.phase_qwen_results_path)
+        else:
+            run_phase_qwen_eval(cfg)
 
     # Phase 4: Generate report
     run_phase4(cfg, norm_result=norm_result)
@@ -461,6 +851,10 @@ def main() -> None:
     logger.info("Pipeline complete in %.1f seconds.", total)
     logger.info("Results : %s", cfg.output_dir)
     logger.info("Report  : %s", cfg.report_path)
+    if cfg.llm_enabled:
+        logger.info("LLM res : %s", cfg.phase1b_llm_results_path)
+    if cfg.qwen_enabled:
+        logger.info("Qwen res: %s", cfg.phase_qwen_results_path)
     logger.info("=" * 60)
 
 

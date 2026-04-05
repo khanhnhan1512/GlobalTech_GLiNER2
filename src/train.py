@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from typing import Optional
+from typing import Any, Optional
 
 from config import PipelineConfig
 
@@ -60,6 +60,25 @@ def _ensure_gliner2_on_path() -> None:
         logger.debug("Inserted %s into sys.path", gliner2_pkg)
 
 
+def _apply_encoder_patch_if_needed(model: Any, cfg: PipelineConfig) -> None:
+    """Apply truncation patch when using a custom encoder with limited max_position_embeddings."""
+    if not cfg.encoder_override:
+        return
+    try:
+        from transformers import AutoConfig
+        from model_factory import _patch_encoder_truncation
+        enc_cfg = AutoConfig.from_pretrained(cfg.encoder_override, trust_remote_code=True)
+        max_pos = getattr(enc_cfg, "max_position_embeddings", None)
+        if max_pos is not None and max_pos < 4096:
+            _patch_encoder_truncation(model, max_pos)
+            logger.info(
+                "Encoder truncation patch applied on loaded model (max_position_embeddings=%d).",
+                max_pos,
+            )
+    except Exception as exc:
+        logger.warning("Could not apply encoder truncation patch: %s", exc)
+
+
 def load_base_model(cfg: PipelineConfig) -> "GLiNER2":  # noqa: F821
     """Load GLiNER2 base model from HuggingFace or local directory."""
     _ensure_gliner2_on_path()
@@ -90,6 +109,7 @@ def load_finetuned_model(cfg: PipelineConfig) -> "GLiNER2":  # noqa: F821
             base = GLiNER2.from_pretrained(cfg.model_name)
             load_lora_adapter(base, resolved_adapter)  # modifies base in-place, returns lora_layers dict
             logger.info("LoRA adapter loaded successfully.")
+            _apply_encoder_patch_if_needed(base, cfg)
             return base
 
     full_model_config = os.path.join(full_model_dir, "config.json")
@@ -97,6 +117,7 @@ def load_finetuned_model(cfg: PipelineConfig) -> "GLiNER2":  # noqa: F821
         logger.info("Loading full fine-tuned model from %s", full_model_dir)
         model = GLiNER2.from_pretrained(full_model_dir)
         logger.info("Fine-tuned model loaded successfully.")
+        _apply_encoder_patch_if_needed(model, cfg)
         return model
 
     raise FileNotFoundError(
@@ -152,6 +173,10 @@ def finetune(
         early_stopping_patience=cfg.early_stopping_patience,
         scheduler_type=cfg.scheduler_type,
         warmup_ratio=cfg.warmup_ratio,
+        # Windows: multiprocessing DataLoader workers cause MemoryError
+        # when spawning large model processes. Use single-process loading.
+        num_workers=0,
+        pin_memory=False,
     )
 
     logger.info(
@@ -167,7 +192,8 @@ def finetune(
     try:
         trainer.train(train_data=train_path, eval_data=val_path)
     except Exception as exc:
-        logger.error("Training failed: %s", exc)
+        import traceback
+        logger.error("Training failed: %s\n%s", exc, traceback.format_exc())
         raise
 
     logger.info("Fine-tuning complete. Model saved to: %s", save_dir)
