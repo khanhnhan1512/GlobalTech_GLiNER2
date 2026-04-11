@@ -305,8 +305,10 @@ def finetune_qwen(
         logging_steps=10,
         report_to="none",
         dataset_text_field="text",
-        max_length=cfg.qwen_max_seq_length,
+        max_seq_length=cfg.qwen_max_seq_length,
         packing=False,
+        gradient_checkpointing=False,
+        dataloader_num_workers=0,
     )
 
     trainer = SFTTrainer(

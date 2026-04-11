@@ -372,6 +372,22 @@ class PipelineConfig:
     Required when using datasets with variable label schemas (e.g. train_open_v1.jsonl).
     """
 
+    # --- Label vector store (open-label retrieval) ---
+    labels_csv_path: str = ""
+    """Path to a CSV file with columns: label, description.
+    When set, a LabelVectorStore is built from this CSV at the start of the
+    Qwen pipeline and saved to run_dir. At inference, each text gets its own
+    top-K labels retrieved from the store instead of the global label list.
+    CLI: --labels-csv data/train/labels_dictionary_4k.csv
+    """
+
+    label_store_top_k: int = 20
+    """Number of labels to retrieve per text from the label vector store.
+    Higher values improve recall but make prompts longer (slower inference).
+    Recommended: 15-25 for RTX 3070.
+    CLI: --label-store-top-k 20
+    """
+
     # --- Encoder override (Approach A) ---
     encoder_override: str = ""
     """Override the encoder model inside GLiNER2 (e.g. 'vinai/phobert-base-v2',
@@ -435,6 +451,13 @@ class PipelineConfig:
 
     qwen_inference_batch_size: int = 8
     """Batch size for QwenNERBackend inference."""
+
+    qwen_eval_max_samples: int = 0
+    """Max test examples to evaluate for Qwen. 0 = use all.
+    Use to get a quick result on large test sets (e.g. --qwen-eval-max-samples 2000).
+    Subsample is random (seeded by random_seed).
+    CLI: --qwen-eval-max-samples 2000
+    """
 
     # --- LLM NER (Approach B) ---
     llm_enabled: bool = False

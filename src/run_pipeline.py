@@ -174,6 +174,30 @@ def run_phase1b(cfg: PipelineConfig):
     return result
 
 
+def run_build_label_store(cfg: PipelineConfig) -> Optional[object]:
+    """Build (or load cached) LabelVectorStore from cfg.labels_csv_path.
+
+    Returns the store, or None if no labels_csv_path is configured.
+    The store is saved to cfg.run_dir and auto-loaded by load_qwen_backend().
+    """
+    if not cfg.labels_csv_path:
+        return None
+
+    from label_store import LabelVectorStore
+
+    if LabelVectorStore.exists(cfg.run_dir):
+        logger.info("Label store already exists in run_dir — skipping build.")
+        return LabelVectorStore.load(cfg.run_dir)
+
+    with _Timer("Building LabelVectorStore"):
+        store = LabelVectorStore.build(
+            labels_csv=cfg.labels_csv_path,
+            save_dir=cfg.run_dir,
+        )
+    logger.info("Label store ready: %d labels, top_k=%d", len(store), cfg.label_store_top_k)
+    return store
+
+
 def run_phase_qwen_train(cfg: PipelineConfig, train_path: str, val_path: str) -> str:
     """Qwen Phase A — Fine-tune Qwen2.5 with QLoRA for NER."""
     with _Timer("Qwen Phase A: QLoRA Fine-tuning"):
@@ -231,9 +255,28 @@ def run_phase_qwen_eval(cfg: PipelineConfig) -> dict:
             entity_types = CANONICAL_LABELS
         logger.info("Qwen eval: %d unique labels from test data", len(entity_types))
 
+        # Optional test-set subsampling for quick validation runs
+        eval_data_path = cfg.test_path
+        if cfg.qwen_eval_max_samples > 0:
+            import random as _random
+            sampled_eval = os.path.join(cfg.run_dir, "test_qwen_sampled.jsonl")
+            with open(cfg.test_path, "r", encoding="utf-8") as _f:
+                all_lines = [l for l in _f if l.strip()]
+            orig_n = len(all_lines)
+            if orig_n > cfg.qwen_eval_max_samples:
+                _random.seed(cfg.random_seed)
+                sampled = _random.sample(all_lines, cfg.qwen_eval_max_samples)
+                with open(sampled_eval, "w", encoding="utf-8") as _f:
+                    _f.writelines(sampled)
+                logger.info(
+                    "Eval: subsampled %d → %d test examples (seed=%d)",
+                    orig_n, cfg.qwen_eval_max_samples, cfg.random_seed,
+                )
+                eval_data_path = sampled_eval
+
         result = evaluate(
             model=backend,
-            data_path=cfg.test_path,
+            data_path=eval_data_path,
             entity_types=entity_types,
             thresholds=[0.0],  # generative model has no threshold
             batch_size=cfg.qwen_inference_batch_size,
@@ -551,6 +594,43 @@ def parse_args() -> argparse.Namespace:
             "Subsample written to <run_dir>/train_qwen_sampled.jsonl for traceability."
         ),
     )
+    parser.add_argument(
+        "--qwen-eval-max-samples",
+        type=int,
+        default=None,
+        metavar="N",
+        help=(
+            "Limit test set to at most N examples for Qwen evaluation. "
+            "0 or omitted = evaluate all examples. "
+            "Use for quick validation runs (e.g. --qwen-eval-max-samples 2000). "
+            "Subsample is random (seeded by random_seed)."
+        ),
+    )
+
+    # --- Label vector store (open-label retrieval) ---
+    parser.add_argument(
+        "--labels-csv",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Path to a CSV file with columns: label, description. "
+            "Builds a LabelVectorStore (sentence-transformers + FAISS) for open-label "
+            "inference: each text gets its own top-K labels retrieved from the store "
+            "instead of the global label list. "
+            "Required for open-label datasets with large label pools (e.g. 4k+ labels). "
+            "E.g.: --labels-csv data/train/labels_dictionary_4k.csv"
+        ),
+    )
+    parser.add_argument(
+        "--label-store-top-k",
+        type=int,
+        default=None,
+        metavar="K",
+        help=(
+            "Number of labels to retrieve per text from the label vector store "
+            "(default: 20). Higher = better recall, slower inference."
+        ),
+    )
 
     # --- Comparison mode ---
     parser.add_argument(
@@ -637,6 +717,22 @@ def main() -> None:
     if args.qwen_max_samples is not None:
         cfg.qwen_max_train_samples = args.qwen_max_samples
         logger.info("--qwen-max-samples: %d", cfg.qwen_max_train_samples)
+    if args.labels_csv is not None:
+        labels_csv = args.labels_csv
+        if not os.path.isabs(labels_csv):
+            labels_csv = os.path.join(_PROJECT_ROOT, labels_csv)
+        labels_csv = os.path.normpath(labels_csv)
+        if not os.path.exists(labels_csv):
+            logger.error("--labels-csv not found: %s", labels_csv)
+            sys.exit(1)
+        cfg.labels_csv_path = labels_csv
+        logger.info("--labels-csv: %s", labels_csv)
+    if args.label_store_top_k is not None:
+        cfg.label_store_top_k = args.label_store_top_k
+        logger.info("--label-store-top-k: %d", cfg.label_store_top_k)
+    if args.qwen_eval_max_samples is not None:
+        cfg.qwen_eval_max_samples = args.qwen_eval_max_samples
+        logger.info("--qwen-eval-max-samples: %d", cfg.qwen_eval_max_samples)
 
     # Create output directories now that all overrides are applied.
     cfg.ensure_output_dirs()
@@ -703,6 +799,9 @@ def main() -> None:
 
         norm_result, train_split_path, val_split_path = run_phase2(cfg)
 
+        # Build label store before training (if --labels-csv provided)
+        run_build_label_store(cfg)
+
         if os.path.exists(os.path.join(cfg.qwen_adapter_dir, "best")):
             logger.info("Qwen adapter exists at %s — skipping fine-tuning.", cfg.qwen_adapter_dir)
         else:
@@ -730,6 +829,8 @@ def main() -> None:
                 cfg.qwen_adapter_dir,
             )
             sys.exit(1)
+        # Build label store if --labels-csv provided and not yet built
+        run_build_label_store(cfg)
         run_phase_qwen_eval(cfg)
         logger.info("--qwen-eval-only complete.")
         return
@@ -833,6 +934,9 @@ def main() -> None:
 
     # Qwen phases (if --qwen flag enabled)
     if cfg.qwen_enabled:
+        # Build label store before training/eval if --labels-csv provided
+        run_build_label_store(cfg)
+
         if os.path.exists(os.path.join(cfg.qwen_adapter_dir, "best")):
             logger.info("Qwen adapter exists — skipping fine-tuning.")
         else:

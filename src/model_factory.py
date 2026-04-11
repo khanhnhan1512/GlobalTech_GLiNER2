@@ -196,21 +196,38 @@ def load_llm_backend(
 def load_qwen_backend(cfg: "PipelineConfig") -> "QwenNERBackend":
     """Load a fine-tuned Qwen NER backend from the adapter saved in cfg.qwen_adapter_dir.
 
+    If a label store exists in cfg.run_dir (built from a labels CSV during
+    Phase 2), it is loaded and attached to the backend for open-label
+    retrieval at inference time.
+
     Parameters
     ----------
     cfg : PipelineConfig with qwen_model and qwen_adapter_dir set
     """
     from qwen_ner import QwenNERBackend
+    from label_store import LabelVectorStore
 
     best_adapter = os.path.join(cfg.qwen_adapter_dir, "best")
     adapter_dir = best_adapter if os.path.isdir(best_adapter) else cfg.qwen_adapter_dir
+
+    # Attach label store if one was built for this run
+    label_store = None
+    if LabelVectorStore.exists(cfg.run_dir):
+        logger.info("Label store found in run_dir — loading for open-label retrieval.")
+        label_store = LabelVectorStore.load(cfg.run_dir)
+    else:
+        logger.info(
+            "No label store in run_dir — using closed-label mode (global entity_types list)."
+        )
 
     logger.info("Loading Qwen NER backend: %s (adapter: %s)", cfg.qwen_model, adapter_dir)
     backend = QwenNERBackend(
         model_name=cfg.qwen_model,
         adapter_dir=adapter_dir,
-        max_new_tokens=256,
+        max_new_tokens=128,
         load_in_4bit=True,
+        label_store=label_store,
+        label_store_top_k=cfg.label_store_top_k,
     )
     return backend
 
