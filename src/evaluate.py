@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import sys
+import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -95,10 +96,18 @@ class EvaluationResult:
     model_name: str
     data_path: str
     num_examples: int = 0
+    inference_time_sec: float = 0.0
     thresholds_swept: List[float] = field(default_factory=list)
     all_threshold_results: List[ThresholdResult] = field(default_factory=list)
     best_threshold: float = 0.5
     best_result: Optional[ThresholdResult] = None
+
+    @property
+    def average_inference_time_ms(self) -> float:
+        """Average inference time per example in milliseconds."""
+        if self.num_examples > 0 and self.inference_time_sec > 0:
+            return round(self.inference_time_sec / self.num_examples * 1000, 3)
+        return 0.0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -106,6 +115,8 @@ class EvaluationResult:
             "model_name": self.model_name,
             "data_path": self.data_path,
             "num_examples": self.num_examples,
+            "inference_time_sec": round(self.inference_time_sec, 3),
+            "average_inference_time_ms": self.average_inference_time_ms,
             "thresholds_swept": self.thresholds_swept,
             "all_threshold_results": [r.to_dict() for r in self.all_threshold_results],
             "best_threshold": self.best_threshold,
@@ -393,9 +404,11 @@ def evaluate(
     # Attempt single-pass inference with confidence scores, then apply thresholds post-hoc.
     # This is much faster than running a separate forward pass per threshold.
     logger.info("[%s] Running single-pass inference (include_confidence=True) ...", phase)
+    _t0 = time.perf_counter()
     scored_preds = _extract_predictions_with_scores(model, texts, entity_types, batch_size)
 
     if scored_preds:
+        result.inference_time_sec = time.perf_counter() - _t0
         logger.info("[%s] Single-pass succeeded — applying %d thresholds post-hoc.", phase, len(thresholds))
         for thresh in thresholds:
             pred_sets = _apply_threshold(scored_preds, thresh)
@@ -412,9 +425,11 @@ def evaluate(
         logger.info("[%s] Falling back to per-threshold inference (%d passes).", phase, len(thresholds))
         for thresh in thresholds:
             logger.info("[%s] Running inference at threshold=%.2f ...", phase, thresh)
+            _t1 = time.perf_counter()
             pred_sets = _extract_predictions_at_threshold(
                 model, texts, entity_types, thresh, batch_size
             )
+            result.inference_time_sec += time.perf_counter() - _t1
             metrics = _compute_threshold_metrics(gold_sets, pred_sets, thresh, entity_types)
             result.all_threshold_results.append(metrics)
             logger.info(

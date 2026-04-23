@@ -1,23 +1,38 @@
 """
-label_store.py - Vector store for open-label NER retrieval.
+label_store.py - Label stores for open-label NER retrieval.
 
-Given a pool of labels (with descriptions), embeds them with a
-sentence-transformer model and builds a FAISS index for fast top-K
-retrieval at inference time.
+Two strategies are provided:
+
+1. LabelVectorStore (strategy='faiss')
+   Embeds labels with a sentence-transformer + FAISS index.
+   Retrieves a different top-K per text at inference time.
+   Recall@20 ~4-5% on Vietnamese text (cross-modal semantic gap).
+
+2. FrequencyLabelSelector (strategy='frequency')
+   Counts label occurrences in training data; returns the same top-K
+   most-frequent labels for every example.
+   Recall@100 ~80% — dramatically better than FAISS for this task.
+   No GPU, no embeddings, sub-millisecond inference overhead.
 
 Usage
 -----
-    # Build once from a labels CSV
+    # FAISS strategy (original)
     store = LabelVectorStore.build(
         labels_csv="data/train/labels_dictionary_4k.csv",
         save_dir="output/runs/my_run",
     )
-
-    # Load in subsequent runs
     store = LabelVectorStore.load("output/runs/my_run")
 
-    # At inference: retrieve top-K labels for each text
+    # Frequency strategy (recommended)
+    sel = FrequencyLabelSelector.build(
+        train_path="data/train/train_open_10k.jsonl",
+        save_dir="output/runs/my_run",
+    )
+    sel = FrequencyLabelSelector.load("output/runs/my_run")
+
+    # Both expose the same retrieve_batch() interface:
     per_example = store.retrieve_batch(texts, top_k=20)
+    per_example = sel.retrieve_batch(texts, top_k=100)
 """
 
 from __future__ import annotations
@@ -36,6 +51,7 @@ logger = logging.getLogger(__name__)
 _INDEX_FILE = "label_store.faiss"
 _LABELS_FILE = "label_store_labels.json"
 _EMBEDDINGS_FILE = "label_store_embeddings.npy"
+_FREQ_FILE = "label_freq.json"
 
 # Default sentence-transformer model — multilingual, handles Vietnamese well
 _DEFAULT_EMBED_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
@@ -262,3 +278,176 @@ def _load_labels_csv(path: str) -> Tuple[List[str], List[str]]:
 
     logger.info("Loaded %d unique labels from %s", len(labels), os.path.basename(path))
     return labels, descriptions
+
+
+# ---------------------------------------------------------------------------
+# FrequencyLabelSelector — strategy='frequency'
+# ---------------------------------------------------------------------------
+
+class FrequencyLabelSelector:
+    """Returns the top-K most frequent labels from training data for every example.
+
+    Motivation
+    ----------
+    FAISS semantic retrieval gives recall@20 ~4-5% on this dataset because
+    Vietnamese text and English label names live in different embedding spaces.
+    Counting label occurrences in training data and returning the same top-K
+    for every example gives recall@100 ~80%, at zero inference cost.
+
+    The tradeoff: every example sees the same label set (no per-text
+    specialisation), but the coverage is vastly better.
+
+    Persistence
+    -----------
+    Saves/loads a single JSON file (label_freq.json) to save_dir.
+    Compatible with LabelVectorStore.exists() check via a separate .exists().
+    """
+
+    def __init__(self, labels_by_freq: List[str]) -> None:
+        """
+        Parameters
+        ----------
+        labels_by_freq : labels sorted from most to least frequent.
+        """
+        self._labels = labels_by_freq
+
+    # ------------------------------------------------------------------
+    # Construction
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def build(
+        cls,
+        train_path: str,
+        save_dir: str,
+    ) -> "FrequencyLabelSelector":
+        """Count label frequencies in a JSONL training file and save.
+
+        Each line in the JSONL must have an ``"entities"`` key that is either:
+        - a dict  {label: [mention, ...], ...}    (grouped format)
+        - a list  [{text, label}, ...]             (flat format)
+
+        Parameters
+        ----------
+        train_path : path to training JSONL file
+        save_dir   : directory to save label_freq.json
+        """
+        from collections import Counter
+
+        counter: Counter = Counter()
+        skipped = 0
+
+        with open(train_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    skipped += 1
+                    continue
+
+                # Support multiple JSONL formats:
+                # 1. {"entities": {label: [mentions]}}            — evaluate.py format
+                # 2. {"entities": [{text, label}]}                — flat format
+                # 3. {"output": {"entities": {label: [mentions]}}}— train_merged.jsonl (Qwen SFT)
+                entities = obj.get("entities")
+                if entities is None:
+                    out = obj.get("output")
+                    if isinstance(out, dict):
+                        entities = out.get("entities")
+
+                if isinstance(entities, dict):
+                    for label in entities:
+                        counter[label.upper()] += len(entities[label]) if isinstance(entities[label], list) else 1
+                elif isinstance(entities, list):
+                    for item in entities:
+                        if isinstance(item, dict) and "label" in item:
+                            counter[item["label"].upper()] += 1
+
+        sorted_labels = [label for label, _ in counter.most_common()]
+        logger.info(
+            "FrequencyLabelSelector: %d unique labels from %s (skipped %d lines)",
+            len(sorted_labels), os.path.basename(train_path), skipped,
+        )
+
+        selector = cls(sorted_labels)
+        selector.save(save_dir)
+        return selector
+
+    # ------------------------------------------------------------------
+    # Persistence
+    # ------------------------------------------------------------------
+
+    def save(self, save_dir: str) -> None:
+        os.makedirs(save_dir, exist_ok=True)
+        out_path = os.path.join(save_dir, _FREQ_FILE)
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump({"labels_by_freq": self._labels}, f, ensure_ascii=False)
+        logger.info("FrequencyLabelSelector saved: %d labels → %s", len(self._labels), out_path)
+
+    @classmethod
+    def load(cls, save_dir: str) -> "FrequencyLabelSelector":
+        freq_path = os.path.join(save_dir, _FREQ_FILE)
+        if not os.path.exists(freq_path):
+            raise FileNotFoundError(
+                f"FrequencyLabelSelector file not found: {freq_path}\n"
+                "Run FrequencyLabelSelector.build() first."
+            )
+        with open(freq_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        labels = data["labels_by_freq"]
+        logger.info("FrequencyLabelSelector loaded: %d labels from %s", len(labels), save_dir)
+        return cls(labels)
+
+    @classmethod
+    def exists(cls, save_dir: str) -> bool:
+        return os.path.exists(os.path.join(save_dir, _FREQ_FILE))
+
+    # ------------------------------------------------------------------
+    # Retrieval — same interface as LabelVectorStore
+    # ------------------------------------------------------------------
+
+    def retrieve_batch(
+        self,
+        texts: List[str],
+        top_k: int = 100,
+        embedder=None,  # ignored — kept for API compatibility
+    ) -> List[List[str]]:
+        """Return the same top-K most frequent labels for every text.
+
+        Parameters
+        ----------
+        texts  : list of input texts (only used to determine batch size)
+        top_k  : number of labels to return per example
+        embedder : unused — kept for drop-in compatibility with LabelVectorStore
+
+        Returns
+        -------
+        List of label lists, one per input text (all identical).
+        """
+        top = self._labels[:top_k]
+        return [top for _ in texts]
+
+    def retrieve(
+        self,
+        query_text: str,
+        top_k: int = 100,
+        embedder=None,
+    ) -> List[str]:
+        return self._labels[:top_k]
+
+    # ------------------------------------------------------------------
+    # Accessors
+    # ------------------------------------------------------------------
+
+    @property
+    def all_labels(self) -> List[str]:
+        return list(self._labels)
+
+    def __len__(self) -> int:
+        return len(self._labels)
+
+    def __repr__(self) -> str:
+        return f"FrequencyLabelSelector({len(self._labels)} labels)"

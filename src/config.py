@@ -384,8 +384,21 @@ class PipelineConfig:
     label_store_top_k: int = 20
     """Number of labels to retrieve per text from the label vector store.
     Higher values improve recall but make prompts longer (slower inference).
-    Recommended: 15-25 for RTX 3070.
+    Recommended: 15-25 for FAISS; 100 for frequency strategy.
     CLI: --label-store-top-k 20
+    """
+
+    label_strategy: str = "faiss"
+    """Label selection strategy for open-label inference.
+    'faiss'     : per-text semantic retrieval via FAISS (original).
+                  Recall@20 ~4-5%. Requires --labels-csv.
+    'frequency' : static top-K most frequent labels from training data.
+                  Recall@100 ~80%. Requires --train-file to count frequencies.
+                  Recommended for Vietnamese open-label NER.
+    'bert'      : supervised PhoBERT multi-label classifier.
+                  Predicts text-specific top-K labels. Recall@15 ~85-90%.
+                  Requires --train-file to train classifier.
+    CLI: --label-strategy frequency
     """
 
     # --- Encoder override (Approach A) ---

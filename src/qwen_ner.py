@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from typing import Any, Dict, List, Optional
 
@@ -134,9 +135,13 @@ class QwenNERBackend(NERBackend):
                 "Install: pip install peft bitsandbytes"
             ) from exc
 
+        # Use local_files_only when adapter dir exists (avoids HuggingFace hub
+        # timeout on networks without internet access — ~30s wasted per retry).
+        _local_only = os.path.isdir(self._adapter_dir)
+
         logger.info("Loading Qwen tokenizer from adapter: %s", self._adapter_dir)
         self._tokenizer = AutoTokenizer.from_pretrained(
-            self._adapter_dir, trust_remote_code=True
+            self._adapter_dir, trust_remote_code=True, local_files_only=_local_only
         )
         if self._tokenizer.pad_token is None:
             self._tokenizer.pad_token = self._tokenizer.eos_token
@@ -155,12 +160,14 @@ class QwenNERBackend(NERBackend):
                 quantization_config=bnb_config,
                 device_map=self._device_map,
                 trust_remote_code=True,
+                local_files_only=True,
             )
         else:
             base_model = AutoModelForCausalLM.from_pretrained(
                 self._model_name,
                 device_map=self._device_map,
                 trust_remote_code=True,
+                local_files_only=True,
             )
 
         logger.info("Loading LoRA adapter: %s", self._adapter_dir)
@@ -193,7 +200,8 @@ class QwenNERBackend(NERBackend):
             ) from exc
         from label_store import _DEFAULT_EMBED_MODEL
         logger.info("Loading embedding model for label retrieval: %s", _DEFAULT_EMBED_MODEL)
-        self._embedder = SentenceTransformer(_DEFAULT_EMBED_MODEL)
+        # local_files_only avoids HuggingFace hub timeout (~5 min) when offline
+        self._embedder = SentenceTransformer(_DEFAULT_EMBED_MODEL, local_files_only=True)
 
     def batch_extract_entities(
         self,
@@ -206,15 +214,33 @@ class QwenNERBackend(NERBackend):
     ) -> List[Dict]:
         self._ensure_loaded()
 
-        # Open-label mode: retrieve per-example labels from the vector store.
-        # This replaces the global label list with a small, text-specific set
-        # (~top_k labels) so the prompt stays short regardless of pool size.
+        # Open-label mode: retrieve per-example labels from the label selector.
+        # FrequencyLabelSelector returns the same top-K for every example (no
+        # embeddings needed). LabelVectorStore does per-text FAISS retrieval
+        # and requires the sentence-transformer embedder to be loaded first.
         per_example_labels: Optional[List[List[str]]] = None
         if self._label_store is not None:
-            self._ensure_embedder_loaded()
+            from label_store import FrequencyLabelSelector
+            from bert_label_classifier import BertLabelClassifier
+            _needs_embedder = not isinstance(
+                self._label_store, (FrequencyLabelSelector, BertLabelClassifier)
+            )
+
+            if _needs_embedder:
+                self._ensure_embedder_loaded()
+
+            if isinstance(self._label_store, BertLabelClassifier):
+                _strategy_name = "bert"
+            elif isinstance(self._label_store, FrequencyLabelSelector):
+                _strategy_name = "frequency"
+            else:
+                _strategy_name = "faiss"
+
             logger.info(
-                "Retrieving top-%d labels per example from label store (%d labels)...",
-                self._label_store_top_k, len(self._label_store),
+                "Retrieving top-%d labels per example (strategy=%s, pool=%d labels)...",
+                self._label_store_top_k,
+                _strategy_name,
+                len(self._label_store),
             )
             per_example_labels = self._label_store.retrieve_batch(
                 texts,
@@ -223,12 +249,13 @@ class QwenNERBackend(NERBackend):
             )
             # Free GPU memory used by sentence-transformer embeddings before
             # starting Qwen generation (both compete for RTX 3070's 8GB VRAM).
-            try:
-                import torch
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
-            except Exception:
-                pass
+            if _needs_embedder:
+                try:
+                    import torch
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                except Exception:
+                    pass
 
         total = len(texts)
         total_batches = (total + batch_size - 1) // batch_size

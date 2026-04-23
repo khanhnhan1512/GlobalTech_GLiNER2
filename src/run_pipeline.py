@@ -175,15 +175,85 @@ def run_phase1b(cfg: PipelineConfig):
 
 
 def run_build_label_store(cfg: PipelineConfig) -> Optional[object]:
-    """Build (or load cached) LabelVectorStore from cfg.labels_csv_path.
+    """Build (or load cached) label selector based on cfg.label_strategy.
 
-    Returns the store, or None if no labels_csv_path is configured.
-    The store is saved to cfg.run_dir and auto-loaded by load_qwen_backend().
+    strategy='faiss'     : requires cfg.labels_csv_path — builds LabelVectorStore.
+    strategy='frequency' : requires cfg.train_company_path — builds FrequencyLabelSelector
+                           from the merged training data (or train_company_path if merge
+                           hasn't run yet).
+
+    Returns the store/selector, or None if neither is configured.
+    Saved to cfg.run_dir and auto-loaded by load_qwen_backend().
     """
+    from label_store import LabelVectorStore, FrequencyLabelSelector
+
+    if cfg.label_strategy == "frequency":
+        if FrequencyLabelSelector.exists(cfg.run_dir):
+            logger.info("Frequency label selector already exists in run_dir — skipping build.")
+            return FrequencyLabelSelector.load(cfg.run_dir)
+
+        # Prefer merged train (after Phase 2) if it exists; fall back to raw train file
+        train_src = (
+            cfg.merged_train_path
+            if os.path.exists(cfg.merged_train_path)
+            else cfg.train_company_path
+        )
+        if not os.path.exists(train_src):
+            logger.warning(
+                "label_strategy='frequency' requested but training file not found: %s — "
+                "falling back to closed-label mode.",
+                train_src,
+            )
+            return None
+
+        with _Timer("Building FrequencyLabelSelector"):
+            selector = FrequencyLabelSelector.build(
+                train_path=train_src,
+                save_dir=cfg.run_dir,
+            )
+        logger.info(
+            "Frequency label selector ready: %d labels, top_k=%d",
+            len(selector), cfg.label_store_top_k,
+        )
+        return selector
+
+    if cfg.label_strategy == "bert":
+        from bert_label_classifier import BertLabelClassifier
+
+        if BertLabelClassifier.exists(cfg.run_dir):
+            logger.info("BERT label classifier already exists in run_dir — skipping training.")
+            return BertLabelClassifier.load(cfg.run_dir)
+
+        # Prefer merged train if it exists; fall back to raw train file
+        train_src = (
+            cfg.merged_train_path
+            if os.path.exists(cfg.merged_train_path)
+            else cfg.train_company_path
+        )
+        if not os.path.exists(train_src):
+            logger.warning(
+                "label_strategy='bert' requested but training file not found: %s — "
+                "falling back to closed-label mode.",
+                train_src,
+            )
+            return None
+
+        with _Timer("Training BertLabelClassifier"):
+            classifier = BertLabelClassifier.build(
+                train_path=train_src,
+                save_dir=cfg.run_dir,
+            )
+        logger.info(
+            "BERT label classifier ready: %d labels, top_k=%d",
+            len(classifier), cfg.label_store_top_k,
+        )
+        # Release GPU memory before Qwen evaluation
+        classifier.unload()
+        return classifier
+
+    # Default: FAISS strategy
     if not cfg.labels_csv_path:
         return None
-
-    from label_store import LabelVectorStore
 
     if LabelVectorStore.exists(cfg.run_dir):
         logger.info("Label store already exists in run_dir — skipping build.")
@@ -569,6 +639,16 @@ def parse_args() -> argparse.Namespace:
     )
 
     parser.add_argument(
+        "--qwen-adapter-dir",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Override the Qwen adapter directory (default: <run_dir>/qwen_adapter). "
+            "Use this to evaluate an adapter from a different run without re-training. "
+            "E.g.: --qwen-adapter-dir output/runs/qwen_open4k_v1/qwen_adapter"
+        ),
+    )
+    parser.add_argument(
         "--qwen-seq-len",
         type=int,
         default=None,
@@ -628,7 +708,21 @@ def parse_args() -> argparse.Namespace:
         metavar="K",
         help=(
             "Number of labels to retrieve per text from the label vector store "
-            "(default: 20). Higher = better recall, slower inference."
+            "(default: 20 for FAISS; recommend 100 for frequency strategy)."
+        ),
+    )
+    parser.add_argument(
+        "--label-strategy",
+        default=None,
+        choices=["faiss", "frequency", "bert"],
+        metavar="STRATEGY",
+        help=(
+            "Label selection strategy for open-label inference. "
+            "'faiss': per-text semantic retrieval (recall@20 ~4-5%). "
+            "'frequency': static top-K most frequent labels from training data "
+            "(recall@100 ~80%, recommended). "
+            "'bert': supervised PhoBERT multi-label classifier, text-specific "
+            "(recall@15 ~85-90%). Default: faiss."
         ),
     )
 
@@ -708,6 +802,13 @@ def main() -> None:
         cfg.qwen_enabled = True
     if args.qwen_model:
         cfg.qwen_model = args.qwen_model
+    if getattr(args, "qwen_adapter_dir", None):
+        qad = args.qwen_adapter_dir
+        if not os.path.isabs(qad):
+            qad = os.path.join(_PROJECT_ROOT, qad)
+        qad = os.path.normpath(qad)
+        cfg.qwen_adapter_dir = qad
+        logger.info("--qwen-adapter-dir override: %s", qad)
     if args.qwen_seq_len is not None:
         cfg.qwen_max_seq_length = args.qwen_seq_len
         logger.info("--qwen-seq-len: %d", cfg.qwen_max_seq_length)
@@ -730,6 +831,9 @@ def main() -> None:
     if args.label_store_top_k is not None:
         cfg.label_store_top_k = args.label_store_top_k
         logger.info("--label-store-top-k: %d", cfg.label_store_top_k)
+    if args.label_strategy is not None:
+        cfg.label_strategy = args.label_strategy
+        logger.info("--label-strategy: %s", cfg.label_strategy)
     if args.qwen_eval_max_samples is not None:
         cfg.qwen_eval_max_samples = args.qwen_eval_max_samples
         logger.info("--qwen-eval-max-samples: %d", cfg.qwen_eval_max_samples)

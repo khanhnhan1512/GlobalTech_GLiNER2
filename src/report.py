@@ -487,6 +487,7 @@ def generate_csv_report(
             "run_id", "model_name", "best_threshold",
             "micro_precision", "micro_recall", "micro_f1", "macro_f1",
             "total_tp", "total_fp", "total_fn", "num_examples",
+            "average_inference_time_ms",
         ])
         writer.writerow([
             run_id,
@@ -500,6 +501,7 @@ def generate_csv_report(
             best.get("total_fp", 0),
             best.get("total_fn", 0),
             data.get("num_examples", 0),
+            f"{data.get('average_inference_time_ms', '')}",
         ])
 
         writer.writerow([])  # blank separator

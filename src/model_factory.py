@@ -196,28 +196,47 @@ def load_llm_backend(
 def load_qwen_backend(cfg: "PipelineConfig") -> "QwenNERBackend":
     """Load a fine-tuned Qwen NER backend from the adapter saved in cfg.qwen_adapter_dir.
 
-    If a label store exists in cfg.run_dir (built from a labels CSV during
-    Phase 2), it is loaded and attached to the backend for open-label
-    retrieval at inference time.
+    Loads the appropriate label selector based on cfg.label_strategy:
+    - 'frequency': FrequencyLabelSelector (top-K most frequent training labels)
+    - 'faiss':     LabelVectorStore (per-text semantic retrieval)
+    If neither selector file is found, falls back to closed-label mode.
 
     Parameters
     ----------
     cfg : PipelineConfig with qwen_model and qwen_adapter_dir set
     """
     from qwen_ner import QwenNERBackend
-    from label_store import LabelVectorStore
+    from label_store import LabelVectorStore, FrequencyLabelSelector
 
     best_adapter = os.path.join(cfg.qwen_adapter_dir, "best")
     adapter_dir = best_adapter if os.path.isdir(best_adapter) else cfg.qwen_adapter_dir
 
-    # Attach label store if one was built for this run
+    # Load whichever selector was built for this run
     label_store = None
-    if LabelVectorStore.exists(cfg.run_dir):
+    if cfg.label_strategy == "bert":
+        from bert_label_classifier import BertLabelClassifier
+        if BertLabelClassifier.exists(cfg.run_dir):
+            logger.info(
+                "BERT label classifier found in run_dir — loading on CPU for open-label retrieval "
+                "(Qwen holds GPU; BERT runs on CPU at inference time)."
+            )
+            label_store = BertLabelClassifier.load_cpu(cfg.run_dir)
+        else:
+            logger.info(
+                "No BERT label classifier in run_dir — using closed-label mode."
+            )
+    elif cfg.label_strategy == "frequency" and FrequencyLabelSelector.exists(cfg.run_dir):
+        logger.info(
+            "Frequency label selector found in run_dir — loading for open-label retrieval."
+        )
+        label_store = FrequencyLabelSelector.load(cfg.run_dir)
+    elif cfg.label_strategy not in ("frequency", "bert") and LabelVectorStore.exists(cfg.run_dir):
         logger.info("Label store found in run_dir — loading for open-label retrieval.")
         label_store = LabelVectorStore.load(cfg.run_dir)
     else:
         logger.info(
-            "No label store in run_dir — using closed-label mode (global entity_types list)."
+            "No label selector in run_dir (strategy=%s) — using closed-label mode.",
+            cfg.label_strategy,
         )
 
     logger.info("Loading Qwen NER backend: %s (adapter: %s)", cfg.qwen_model, adapter_dir)
