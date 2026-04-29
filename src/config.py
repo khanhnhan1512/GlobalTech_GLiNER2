@@ -394,8 +394,7 @@ class PipelineConfig:
                   Recall@20 ~4-5%. Requires --labels-csv.
     'frequency' : static top-K most frequent labels from training data.
                   Recall@100 ~80%. Requires --train-file to count frequencies.
-                  Recommended for Vietnamese open-label NER.
-    'bert'      : supervised PhoBERT multi-label classifier.
+    'bert'      : supervised XLM-RoBERTa multi-label classifier (multilingual, 100 langs).
                   Predicts text-specific top-K labels. Recall@15 ~85-90%.
                   Requires --train-file to train classifier.
     CLI: --label-strategy frequency
@@ -403,9 +402,10 @@ class PipelineConfig:
 
     # --- Encoder override (Approach A) ---
     encoder_override: str = ""
-    """Override the encoder model inside GLiNER2 (e.g. 'vinai/phobert-base-v2',
-    'xlm-roberta-base'). When set, builds GLiNER2 from scratch with this
-    encoder and randomly initialised heads — fine-tuning is required.
+    """Override the encoder model inside GLiNER2
+    (e.g. 'FacebookAI/xlm-roberta-base', 'FacebookAI/xlm-roberta-large').
+    When set, builds GLiNER2 from scratch with this encoder and randomly
+    initialised heads — fine-tuning is required.
     Leave empty to use the standard GLiNER2 checkpoint.
     """
 

@@ -3,7 +3,7 @@ model_factory.py - Flexible model loading for different encoder backends.
 
 Supports:
   1. Standard GLiNER2 loading from a checkpoint (default)
-  2. Building GLiNER2 from scratch with a custom encoder (e.g. PhoBERT, XLM-R)
+  2. Building GLiNER2 from scratch with a custom encoder (e.g. XLM-RoBERTa, mDeBERTa)
   3. Loading LLM NER client for API-based inference
 """
 
@@ -57,7 +57,7 @@ def build_gliner2_with_encoder(
     Parameters
     ----------
     encoder_name : HuggingFace model ID for the encoder
-                   (e.g. "vinai/phobert-base-v2", "xlm-roberta-base")
+                   (e.g. "FacebookAI/xlm-roberta-base", "microsoft/mdeberta-v3-base")
     max_width : maximum span width for GLiNER2
     counting_layer : counting layer type
     token_pooling : token pooling strategy

@@ -1,13 +1,14 @@
 """
 bert_label_classifier.py - Supervised multi-label classifier for label retrieval.
 
-Trains a PhoBERT-based model to predict which entity-type labels are present
-in a given text. At inference time, returns text-specific top-K labels to feed
-into the Qwen NER prompt — replacing the static frequency-based selection.
+Trains a multilingual encoder (default: XLM-RoBERTa-base, 100 languages) to predict
+which entity-type labels are present in a given text. At inference time, returns
+text-specific top-K labels to feed into the Qwen NER prompt — replacing the static
+frequency-based selection.
 
 Architecture
 ------------
-  PhoBERT-base (135M) → [CLS] embedding (768d) → Linear(768, num_labels) → Sigmoid
+  XLM-RoBERTa-base (278M) → [CLS] embedding (768d) → Linear(768, num_labels) → Sigmoid
   Loss: BCEWithLogitsLoss with per-label pos_weight to handle extreme class imbalance
         (each doc has ~5 positive labels out of 3997 → 99.9% negatives)
 
@@ -49,21 +50,21 @@ logger = logging.getLogger(__name__)
 _BERT_MODEL_DIR = "bert_label_classifier"
 _LABEL_NAMES_FILE = "bert_label_names.json"
 
-# Default pretrained model — Vietnamese, 135M params, max 258 tokens
-_DEFAULT_BERT_MODEL = "vinai/phobert-base-v2"
+# Default pretrained model — multilingual, 278M params, 100 languages, max 512 tokens
+_DEFAULT_BERT_MODEL = "FacebookAI/xlm-roberta-base"
 
 # Training hyperparameters
 _EPOCHS = 3
 _BATCH_SIZE = 32
 _LR = 2e-5
 _VAL_RATIO = 0.05          # 5% val (284K docs → ~14K val, plenty)
-_MAX_SEQ_LEN = 256         # PhoBERT max is 258; use 256 for safety
+_MAX_SEQ_LEN = 512         # XLM-R supports up to 512 tokens
 _PATIENCE = 2              # early stopping patience (epochs)
 _LOG_STEPS = 500           # log training loss every N steps
 
 
 class BertLabelClassifier:
-    """PhoBERT multi-label classifier for text → top-K label prediction."""
+    """Multilingual BERT multi-label classifier for text → top-K label prediction."""
 
     def __init__(
         self,
@@ -88,7 +89,7 @@ class BertLabelClassifier:
         save_dir: str,
         bert_model: str = _DEFAULT_BERT_MODEL,
     ) -> "BertLabelClassifier":
-        """Train PhoBERT multi-label classifier on training JSONL.
+        """Train multilingual BERT multi-label classifier on training JSONL.
 
         Supports the same JSONL formats as FrequencyLabelSelector:
           - {"input": "...", "output": {"entities": {label: [mentions]}}}
@@ -99,7 +100,7 @@ class BertLabelClassifier:
         ----------
         train_path : path to training JSONL (e.g. train_merged.jsonl)
         save_dir   : directory to save model + label names
-        bert_model : HuggingFace model ID (default: vinai/phobert-base-v2)
+        bert_model : HuggingFace model ID (default: FacebookAI/xlm-roberta-base)
         """
         import torch
         from transformers import AutoTokenizer, AutoModel
@@ -127,7 +128,7 @@ class BertLabelClassifier:
 
         # Step 3: Load tokenizer + model
         logger.info("Loading tokenizer and model: %s", bert_model)
-        tokenizer = AutoTokenizer.from_pretrained(bert_model, use_fast=False)
+        tokenizer = AutoTokenizer.from_pretrained(bert_model, use_fast=True)
         bert = AutoModel.from_pretrained(bert_model)
 
         device = "cuda" if _cuda_available() else "cpu"
@@ -310,7 +311,7 @@ class BertLabelClassifier:
         with open(label_names_path, "r", encoding="utf-8") as f:
             label_names = json.load(f)["label_names"]
 
-        tokenizer = AutoTokenizer.from_pretrained(bert_save_dir, use_fast=False)
+        tokenizer = AutoTokenizer.from_pretrained(bert_save_dir, use_fast=True)
         bert = AutoModel.from_pretrained(bert_save_dir)
         hidden_size = bert.config.hidden_size
         num_labels = len(label_names)
@@ -345,7 +346,7 @@ class BertLabelClassifier:
     def load_cpu(cls, save_dir: str) -> "BertLabelClassifier":
         """Load classifier on CPU only (use when GPU is needed by Qwen).
 
-        PhoBERT inference on CPU is ~200ms per batch of 64 — acceptable for
+        XLM-R inference on CPU is ~200ms per batch of 64 — acceptable for
         label retrieval since it runs once per eval batch before Qwen generation.
         """
         import torch
@@ -365,7 +366,7 @@ class BertLabelClassifier:
         with open(label_names_path, "r", encoding="utf-8") as f:
             label_names = json.load(f)["label_names"]
 
-        tokenizer = AutoTokenizer.from_pretrained(bert_save_dir, use_fast=False)
+        tokenizer = AutoTokenizer.from_pretrained(bert_save_dir, use_fast=True)
         bert = AutoModel.from_pretrained(bert_save_dir)
         hidden_size = bert.config.hidden_size
         num_labels = len(label_names)
