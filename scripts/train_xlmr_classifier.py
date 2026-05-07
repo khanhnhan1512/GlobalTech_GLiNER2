@@ -1,6 +1,6 @@
 """
-Train XLM-RoBERTa BertLabelClassifier on train_openlabels_4k.jsonl.
-Saves to output/runs/xlmr_bert_4k_v1/
+Train XLM-RoBERTa BertLabelClassifier on train_open_1k.jsonl.
+Saves to output/runs/xlmr_bert_1k_v1/
 
 Usage:
   python scripts/train_xlmr_classifier.py
@@ -12,22 +12,20 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(name)s — %(message)s",
-    handlers=[
-        logging.StreamHandler(sys.stdout),
-        logging.FileHandler("output/runs/xlmr_bert_4k_v1/train.log", encoding="utf-8"),
-    ],
-)
-
-from bert_label_classifier import BertLabelClassifier
-
 TRAIN_PATH = "data/train/train_open_1k.jsonl"
 SAVE_DIR = "output/runs/xlmr_bert_1k_v1"
 BERT_MODEL = "FacebookAI/xlm-roberta-base"
 
 os.makedirs(SAVE_DIR, exist_ok=True)
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s — %(message)s",
+    handlers=[
+        logging.StreamHandler(sys.stdout),
+        logging.FileHandler(os.path.join(SAVE_DIR, "train.log"), encoding="utf-8"),
+    ],
+)
 
 logger = logging.getLogger(__name__)
 logger.info("=" * 60)
