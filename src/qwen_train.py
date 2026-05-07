@@ -115,6 +115,7 @@ def _load_jsonl_as_chat_dataset(
     path: str,
     entity_types: List[str],
     tokenizer: Any,
+    max_seq_length: int = 512,
 ) -> "datasets.Dataset":
     """Load a NER JSONL file and convert to HuggingFace Dataset of chat strings.
 
@@ -168,6 +169,9 @@ def _load_jsonl_as_chat_dataset(
                 per_example_types = list(entity_types)
 
             formatted = format_ner_example(text, entities, per_example_types, tokenizer)
+            # Truncate at token level to respect encoder max_seq_length
+            tokens = tokenizer(formatted, truncation=True, max_length=max_seq_length)
+            formatted = tokenizer.decode(tokens["input_ids"], skip_special_tokens=False)
             records.append({"text": formatted})
 
     logger.info("Loaded %d training examples from %s", len(records), path)
@@ -206,7 +210,7 @@ def finetune_qwen(
             TrainingArguments,
         )
         from peft import LoraConfig, get_peft_model, TaskType
-        from trl import SFTTrainer, SFTConfig
+        from trl import SFTTrainer, SFTConfig, DataCollatorForCompletionOnlyLM
     except ImportError as exc:
         raise ImportError(
             "Qwen fine-tuning requires: trl>=0.8, peft>=0.6, bitsandbytes>=0.41\n"
@@ -244,8 +248,8 @@ def finetune_qwen(
     # ------------------------------------------------------------------
     # 2. Datasets
     # ------------------------------------------------------------------
-    train_dataset = _load_jsonl_as_chat_dataset(train_path, entity_types, tokenizer)
-    val_dataset = _load_jsonl_as_chat_dataset(val_path, entity_types, tokenizer)
+    train_dataset = _load_jsonl_as_chat_dataset(train_path, entity_types, tokenizer, cfg.qwen_max_seq_length)
+    val_dataset = _load_jsonl_as_chat_dataset(val_path, entity_types, tokenizer, cfg.qwen_max_seq_length)
 
     # ------------------------------------------------------------------
     # 3. Model with 4-bit quantization
@@ -305,10 +309,19 @@ def finetune_qwen(
         logging_steps=10,
         report_to="none",
         dataset_text_field="text",
-        max_seq_length=cfg.qwen_max_seq_length,
         packing=False,
         gradient_checkpointing=False,
         dataloader_num_workers=0,
+    )
+
+    # Compute loss ONLY on assistant response tokens (not prompt/system/user).
+    # Use token IDs to avoid tokenization-in-isolation vs in-context mismatch.
+    response_template_ids = tokenizer.encode(
+        "<|im_start|>assistant\n", add_special_tokens=False
+    )
+    data_collator = DataCollatorForCompletionOnlyLM(
+        response_template=response_template_ids,
+        tokenizer=tokenizer,
     )
 
     trainer = SFTTrainer(
@@ -317,6 +330,7 @@ def finetune_qwen(
         train_dataset=train_dataset,
         eval_dataset=val_dataset,
         peft_config=lora_config,
+        data_collator=data_collator,
     )
 
     logger.info("Starting SFT training...")

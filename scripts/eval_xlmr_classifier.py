@@ -33,8 +33,8 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-TEST_PATH = "data/test/test_openlabels_4k.jsonl"
-CLASSIFIER_DIR = "output/runs/xlmr_bert_4k_v1"
+TEST_PATH = "data/test/test_open_1k.jsonl"
+CLASSIFIER_DIR = "output/runs/xlmr_bert_1k_v1"
 
 
 def load_test_examples(path, n=None, seed=42):
@@ -147,25 +147,35 @@ def print_report(metrics, mode, classifier):
 
 def show_examples(examples, classifier, top_k, n=10, seed=42):
     """Print N random examples with predicted vs gold labels."""
+    import sys
+    out = sys.stdout if sys.stdout.encoding and sys.stdout.encoding.lower() in ("utf-8", "utf-8-sig") else None
+
+    def safe_print(s):
+        if out:
+            print(s)
+        else:
+            print(s.encode("utf-8", errors="replace").decode("ascii", errors="replace"))
+
     rng = random.Random(seed)
     sample = rng.sample(examples, min(n, len(examples)))
     texts = [t for t, _ in sample]
     preds_list = classifier.retrieve_batch(texts, top_k=top_k)
 
-    print()
-    print(f"--- {n} SAMPLE PREDICTIONS (top_k={top_k}) ---")
+    safe_print(f"\n--- {n} SAMPLE PREDICTIONS (top_k={top_k}) ---")
     for i, ((text, gold), preds) in enumerate(zip(sample, preds_list)):
         pred_set = set(p.upper() for p in preds)
         gold_set = gold
         hits = pred_set & gold_set
         misses = gold_set - pred_set
         recall_i = len(hits) / len(gold_set) if gold_set else 0.0
-        print(f"\n[{i+1}] text({len(text)} chars): {text[:100]}...")
-        print(f"     gold  ({len(gold_set)}): {sorted(gold_set)}")
-        print(f"     hits  ({len(hits)}): {sorted(hits)}")
-        print(f"     miss  ({len(misses)}): {sorted(misses)}")
-        print(f"     recall: {recall_i:.2f}")
-    print()
+        # ASCII-safe text preview
+        text_preview = text[:100].encode("ascii", errors="replace").decode("ascii")
+        safe_print(f"\n[{i+1}] text({len(text)} chars): {text_preview}...")
+        safe_print(f"     gold  ({len(gold_set)}): {sorted(gold_set)}")
+        safe_print(f"     hits  ({len(hits)}): {sorted(hits)}")
+        safe_print(f"     miss  ({len(misses)}): {sorted(misses)}")
+        safe_print(f"     recall: {recall_i:.2f}")
+    safe_print("")
 
 
 def main():

@@ -1,4 +1,4 @@
-name: LLMs-env
+name: ner-pipeline
 channels:
     - pytorch
     - nvidia
@@ -8,21 +8,45 @@ dependencies:
     - python=3.10
     - pip
     - pip:
-            # Core NER library (local package - install from GLiNER2 subfolder)
-            - -e ./GLiNER2
-            # PyTorch - install separately with correct CUDA version for your system
-            # CUDA 12.1: pip install torch --index-url https://download.pytorch.org/whl/cu121
-            # CUDA 11.8: pip install torch --index-url https://download.pytorch.org/whl/cu118
-            # CPU only:  pip install torch --index-url https://download.pytorch.org/whl/cpu
-            - torch
-            - transformers>=4.30.0
-            - pydantic>=2.0.0
-            - accelerate>=0.20.0
-            # LLM NER support (Approach B)
-            - openai>=1.0.0
-            - python-dotenv>=1.0.0
-            # Qwen fine-tuned NER support (Approach C)
-            - trl>=0.8.0
-            - peft>=0.6.0
-            - bitsandbytes>=0.41.0
-            - datasets>=2.14.0
+        # -------------------------------------------------------
+        # Core NER library  (local package — must be cloned)
+        # -------------------------------------------------------
+        - -e ./GLiNER2
+
+        # -------------------------------------------------------
+        # ML framework
+        # PyTorch must be installed with the CUDA-specific index:
+        #   CUDA 12.1: pip install torch --index-url https://download.pytorch.org/whl/cu121
+        #   CUDA 11.8: pip install torch --index-url https://download.pytorch.org/whl/cu118
+        # -------------------------------------------------------
+        - torch
+        - transformers>=4.40.0
+        - accelerate>=0.28.0
+        - numpy>=1.24.0,<2.0
+
+        # -------------------------------------------------------
+        # Tokeniser extras  (required for XLM-R and PhoBERT)
+        # -------------------------------------------------------
+        - sentencepiece>=0.1.99
+        - protobuf>=3.20.0
+
+        # -------------------------------------------------------
+        # GLiNER2 declared dependencies
+        # -------------------------------------------------------
+        - gliner
+        - pydantic>=2.0.0
+
+        # -------------------------------------------------------
+        # LLM NER support  (Approach B)
+        # -------------------------------------------------------
+        - openai>=1.0.0
+        - python-dotenv>=1.0.0
+
+        # -------------------------------------------------------
+        # Qwen fine-tuned NER  (Approach C — QLoRA SFT)
+        # trl >= 1.0.0 required — see requirements.txt for details
+        # -------------------------------------------------------
+        - trl>=1.0.0
+        - peft>=0.11.0
+        - bitsandbytes>=0.43.0
+        - datasets>=2.18.0

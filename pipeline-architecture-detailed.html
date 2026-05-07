@@ -1,0 +1,1209 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Vietnamese NER Pipeline — Detailed Architecture</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: #0d1117;
+      color: #e6edf3;
+      padding: 32px 24px;
+      min-width: 1500px;
+    }
+
+    /* ─── HEADER ─────────────────────────────────────── */
+    .page-title {
+      text-align: center;
+      font-size: 30px;
+      font-weight: 700;
+      color: #58a6ff;
+      margin-bottom: 6px;
+      letter-spacing: -0.5px;
+    }
+    .page-sub {
+      text-align: center;
+      font-size: 14px;
+      color: #8b949e;
+      margin-bottom: 40px;
+    }
+
+    /* ─── SECTION HEADER ────────────────────────────── */
+    .sec-header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+    .sec-icon {
+      width: 36px; height: 36px;
+      border-radius: 8px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 18px;
+      flex-shrink: 0;
+    }
+    .sec-title {
+      font-size: 20px;
+      font-weight: 700;
+      color: #f0f6fc;
+    }
+    .sec-desc {
+      font-size: 13px;
+      color: #8b949e;
+      margin-top: 2px;
+    }
+
+    /* ─── GENERIC BOX ────────────────────────────────── */
+    .box {
+      border-radius: 8px;
+      padding: 13px 16px;
+      font-size: 13px;
+      line-height: 1.65;
+      border: 1px solid;
+      position: relative;
+    }
+    .box-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+      margin-bottom: 7px;
+      opacity: 0.6;
+    }
+    .box ul { list-style: none; }
+    .box ul li::before { content: '▸ '; opacity: 0.45; font-size: 10px; }
+    .box ul li { padding: 1px 0; }
+
+    /* colour variants */
+    .b-data   { background: #0d2137; border-color: #1f6feb; }
+    .b-model  { background: #1e0a2e; border-color: #6e40c9; }
+    .b-proc   { background: #161b22; border-color: #30363d; }
+    .b-train  { background: #0d2010; border-color: #2ea043; }
+    .b-out    { background: #2b1d00; border-color: #d29922; }
+    .b-infer  { background: #200a0a; border-color: #f85149; }
+    .b-bert   { background: #0c1f3a; border-color: #388bfd; }
+    .b-qwen   { background: #200a2d; border-color: #9a55cc; }
+    .b-gliner { background: #0b240b; border-color: #3fb950; }
+
+    /* ─── ARROW DOWN ─────────────────────────────────── */
+    .arr {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 3px 0;
+      gap: 0;
+      flex-shrink: 0;
+    }
+    .arr .line { width: 2px; height: 18px; background: #484f58; }
+    .arr .head {
+      width: 0; height: 0;
+      border-left: 7px solid transparent;
+      border-right: 7px solid transparent;
+      border-top: 9px solid #484f58;
+    }
+    .arr .lbl {
+      font-size: 11px;
+      color: #6e7681;
+      font-style: italic;
+      text-align: center;
+      margin: 2px 0;
+    }
+
+    /* ─── TRAINING SECTION ───────────────────────────── */
+    .training-section { margin-bottom: 56px; }
+
+    .train-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 28px;
+    }
+
+    .train-col {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0;
+    }
+
+    .train-col-header {
+      text-align: center;
+      font-size: 15px;
+      font-weight: 700;
+      padding: 12px 16px;
+      border-radius: 8px 8px 0 0;
+      border: 1px solid;
+      border-bottom: none;
+    }
+    .th-bert  { background: #0f3058; border-color: #388bfd; color: #79c0ff; }
+    .th-qwen  { background: #2d0a45; border-color: #9a55cc; color: #d2a8ff; }
+    .th-gliner{ background: #0b3311; border-color: #3fb950; color: #56d364; }
+
+    .train-col .box {
+      border-radius: 0;
+      border-top: none;
+    }
+    .train-col .box:last-child {
+      border-radius: 0 0 8px 8px;
+    }
+    .train-col .box:first-of-type {
+      /* first box right after header */
+    }
+
+    /* small code snippet */
+    code {
+      font-family: 'Cascadia Code', Consolas, monospace;
+      font-size: 12px;
+      background: #161b22;
+      padding: 1px 6px;
+      border-radius: 4px;
+      color: #e6edf3;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 1px 8px;
+      border-radius: 20px;
+      font-size: 11px;
+      font-weight: 600;
+      margin: 1px 2px;
+    }
+    .bd-blue   { background: #1f6feb22; color: #79c0ff; border: 1px solid #1f6feb55; }
+    .bd-green  { background: #2ea04322; color: #56d364; border: 1px solid #2ea04355; }
+    .bd-orange { background: #d2992222; color: #e3b341; border: 1px solid #d2992255; }
+    .bd-purple { background: #6e40c922; color: #d2a8ff; border: 1px solid #6e40c955; }
+    .bd-red    { background: #da363322; color: #ff7b72; border: 1px solid #da363355; }
+    .bd-teal   { background: #39d35322; color: #39d353; border: 1px solid #39d35355; }
+
+    /* ─── SEPARATOR ──────────────────────────────────── */
+    .separator {
+      height: 1px;
+      background: linear-gradient(to right, transparent, #30363d 20%, #30363d 80%, transparent);
+      margin: 48px 0;
+    }
+
+    /* ─── INFERENCE SECTION ──────────────────────────── */
+    .infer-section { margin-bottom: 56px; }
+
+    /* The main flow column */
+    .infer-flow {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0;
+      width: 100%;
+    }
+
+    /* INPUT / OUTPUT node */
+    .io-node {
+      border-radius: 10px;
+      border: 2px solid;
+      padding: 14px 32px;
+      font-size: 17px;
+      font-weight: 700;
+      text-align: center;
+      max-width: 500px;
+      width: 100%;
+    }
+    .io-input  { border-color: #388bfd; color: #79c0ff; background: #0c1f3a; }
+    .io-output { border-color: #3fb950; color: #56d364;  background: #0b240b; }
+
+    /* Stage card (full width) */
+    .stage-card {
+      width: 100%;
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-radius: 10px;
+      padding: 20px 24px;
+      position: relative;
+    }
+    .stage-card-title {
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      margin-bottom: 16px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .stage-pill {
+      padding: 3px 12px;
+      border-radius: 20px;
+      font-size: 11px;
+      border: 1px solid;
+    }
+
+    /* Three-column grid inside stage */
+    .three-col {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      gap: 16px;
+    }
+
+    /* Divider between columns  */
+    .col-divider {
+      border-left: 1px dashed #30363d;
+      padding-left: 16px;
+    }
+
+    .strategy-header {
+      font-size: 14px;
+      font-weight: 700;
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .mini-flow {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .mini-box {
+      background: #21262d;
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      padding: 8px 12px;
+      font-size: 12px;
+      line-height: 1.55;
+    }
+    .mini-arr {
+      display: flex;
+      justify-content: center;
+      color: #484f58;
+      font-size: 14px;
+      margin: 1px 0;
+    }
+
+    /* Highlighted path */
+    .main-path { border-color: #388bfd44; }
+    .side-path { opacity: 0.8; }
+
+    /* Recall badge */
+    .recall {
+      font-size: 12px;
+      font-weight: 700;
+      margin-top: 8px;
+    }
+    .recall.good { color: #3fb950; }
+    .recall.bad  { color: #f85149; }
+
+    /* ─── PROMPT BOX ─────────────────────────────────── */
+    .prompt-block {
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-left: 3px solid #6e40c9;
+      border-radius: 4px;
+      padding: 10px 14px;
+      font-family: 'Cascadia Code', Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.7;
+      margin: 4px 0;
+    }
+    .prompt-role { color: #6e40c9; font-weight: 700; }
+    .prompt-text { color: #8b949e; }
+    .prompt-hl   { color: #e6edf3; }
+
+    /* ─── RESULT EXAMPLE ─────────────────────────────── */
+    .result-json {
+      background: #0d2010;
+      border: 1px solid #2ea043;
+      border-radius: 6px;
+      padding: 10px 14px;
+      font-family: 'Cascadia Code', Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.7;
+    }
+    .json-key   { color: #79c0ff; }
+    .json-str   { color: #a5d6ff; }
+    .json-label { color: #56d364; }
+
+    /* ─── LEGEND ─────────────────────────────────────── */
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      padding: 16px 20px;
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-radius: 8px;
+      margin-bottom: 32px;
+    }
+    .legend-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: #8b949e;
+    }
+    .legend-swatch {
+      width: 14px; height: 14px;
+      border-radius: 3px;
+      border: 1px solid;
+      flex-shrink: 0;
+    }
+
+    /* horizontal flow row */
+    .h-flow {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .h-arr {
+      display: flex;
+      align-items: center;
+      color: #484f58;
+      gap: 0;
+      flex-shrink: 0;
+    }
+    .h-arr .hline { width: 24px; height: 2px; background: #484f58; }
+    .h-arr .hhead {
+      width: 0; height: 0;
+      border-top: 6px solid transparent;
+      border-bottom: 6px solid transparent;
+      border-left: 9px solid #484f58;
+    }
+
+    .note {
+      font-size: 11px;
+      color: #6e7681;
+      font-style: italic;
+      margin-top: 6px;
+    }
+
+    /* highlight stripe on active path */
+    .active-strategy { border-color: #388bfd !important; }
+
+    /* small table */
+    table.perf {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      margin-top: 8px;
+    }
+    table.perf th {
+      background: #21262d;
+      padding: 6px 10px;
+      text-align: left;
+      color: #8b949e;
+      font-weight: 600;
+      border-bottom: 1px solid #30363d;
+    }
+    table.perf td {
+      padding: 5px 10px;
+      border-bottom: 1px solid #21262d;
+    }
+    table.perf tr:last-child td { border-bottom: none; }
+    .perf-good { color: #3fb950; font-weight: 700; }
+    .perf-warn { color: #e3b341; }
+  </style>
+</head>
+<body>
+
+<h1 class="page-title">Vietnamese NER Pipeline — Detailed Architecture</h1>
+<p class="page-sub">Toàn bộ quy trình: Training (BERT Classifier · Qwen QLoRA · GLiNER2 LoRA) → Inference flow</p>
+
+<!-- LEGEND -->
+<div class="legend">
+  <div class="legend-item"><div class="legend-swatch" style="background:#0d2137;border-color:#1f6feb"></div> Dữ liệu / Data</div>
+  <div class="legend-item"><div class="legend-swatch" style="background:#1e0a2e;border-color:#6e40c9"></div> Model / Weights</div>
+  <div class="legend-item"><div class="legend-swatch" style="background:#0d2010;border-color:#2ea043"></div> Training config</div>
+  <div class="legend-item"><div class="legend-swatch" style="background:#161b22;border-color:#30363d"></div> Preprocessing / Logic</div>
+  <div class="legend-item"><div class="legend-swatch" style="background:#2b1d00;border-color:#d29922"></div> Artifact lưu trên disk</div>
+  <div class="legend-item"><div class="legend-swatch" style="background:#200a0a;border-color:#f85149"></div> Inference operation</div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════
+     SECTION 1 — TRAINING PIPELINES
+═══════════════════════════════════════════════════════════ -->
+<div class="training-section">
+  <div class="sec-header">
+    <div class="sec-icon" style="background:#1c2433">🏋️</div>
+    <div>
+      <div class="sec-title">Training Pipelines</div>
+      <div class="sec-desc">Ba model được train độc lập — BERT Label Classifier · Qwen QLoRA · GLiNER2 LoRA</div>
+    </div>
+  </div>
+
+  <div class="train-grid">
+
+    <!-- ══ COLUMN 1 — BERT LABEL CLASSIFIER ══ -->
+    <div class="train-col">
+      <div class="train-col-header th-bert">
+        📊 BERT Label Classifier Training<br>
+        <span style="font-size:12px;font-weight:400;opacity:0.8">XLM-RoBERTa-base · Multi-label</span>
+      </div>
+
+      <!-- Data -->
+      <div class="box b-data">
+        <div class="box-title">📁 Input Data</div>
+        <ul>
+          <li>Training JSONL <span class="badge bd-blue">openlabels_4k.jsonl</span></li>
+          <li>Mỗi record: <code>{"text": "...", "label": [...]}</code></li>
+          <li>3,997 label categories</li>
+          <li>~5 positive labels / document</li>
+        </ul>
+      </div>
+
+      <div class="arr"><div class="line"></div><div class="lbl">scan toàn bộ JSONL</div><div class="head"></div></div>
+
+      <!-- Preprocessing -->
+      <div class="box b-proc">
+        <div class="box-title">⚙️ Data Preprocessing</div>
+        <ul>
+          <li>Thu thập label vocabulary (N labels)</li>
+          <li>Với mỗi document: lấy danh sách positive labels</li>
+          <li>Tạo binary vector: shape <code>[1, N]</code></li>
+          <li>95% / 5% train / val split (min 500 val)</li>
+        </ul>
+        <p class="note">Imbalance: 99.9% zeros — mỗi doc chỉ có ~5 positive / 3997 labels</p>
+      </div>
+
+      <div class="arr"><div class="line"></div><div class="lbl">tokenize text</div><div class="head"></div></div>
+
+      <!-- Tokenizer -->
+      <div class="box b-model">
+        <div class="box-title">🔤 Tokenizer</div>
+        <ul>
+          <li><code>XLMRobertaTokenizer</code></li>
+          <li>max_length = <strong>512</strong> tokens</li>
+          <li>padding + truncation</li>
+          <li>output: <code>input_ids</code>, <code>attention_mask</code></li>
+        </ul>
+      </div>
+
+      <div class="arr"><div class="line"></div><div class="lbl">forward pass</div><div class="head"></div></div>
+
+      <!-- Encoder -->
+      <div class="box b-model">
+        <div class="box-title">🧠 XLM-RoBERTa-base (Frozen backbone)</div>
+        <ul>
+          <li>278M parameters · 100 languages</li>
+          <li>Hidden size: <strong>768d</strong></li>
+          <li>12 transformer layers</li>
+          <li>Lấy <code>[CLS]</code> token embedding</li>
+        </ul>
+        <p style="margin-top:8px">
+          <span class="badge bd-purple">FacebookAI/xlm-roberta-base</span>
+        </p>
+      </div>
+
+      <div class="arr"><div class="line"></div><div class="lbl">[CLS] → 768d vector</div><div class="head"></div></div>
+
+      <!-- Classification head -->
+      <div class="box b-model">
+        <div class="box-title">🎯 Classification Head (trainable)</div>
+        <ul>
+          <li><code>Linear(768 → N_labels)</code></li>
+          <li>Init: Xavier uniform weights, zeros bias</li>
+          <li><code>Sigmoid()</code> → xác suất mỗi label</li>
+          <li>Output: <code>[batch, N_labels]</code> ∈ [0,1]</li>
+        </ul>
+      </div>
+
+      <div class="arr"><div class="line"></div><div class="lbl">tính loss</div><div class="head"></div></div>
+
+      <!-- Training config -->
+      <div class="box b-train">
+        <div class="box-title">⚙️ Training Config</div>
+        <ul>
+          <li>Loss: <code>BCEWithLogitsLoss</code></li>
+          <li><strong>pos_weight</strong> per label (bù imbalance)</li>
+          <li>Optimizer: <code>AdamW</code> · lr = <strong>2e-5</strong></li>
+          <li>Batch size: <strong>32</strong> · Epochs: <strong>3</strong></li>
+          <li>Early stopping: patience = 2</li>
+          <li>Device: GPU (nếu có), fallback CPU</li>
+        </ul>
+      </div>
+
+      <div class="arr"><div class="line"></div><div class="lbl">save best checkpoint</div><div class="head"></div></div>
+
+      <!-- Output -->
+      <div class="box b-out">
+        <div class="box-title">💾 Saved Artifacts</div>
+        <ul>
+          <li><code>bert_label_classifier/</code></li>
+          <li>└ <code>model.safetensors</code> — XLM-R weights</li>
+          <li>└ <code>classifier_head.pt</code> — Linear layer</li>
+          <li>└ <code>tokenizer.json</code></li>
+          <li><code>bert_label_names.json</code> — label vocab</li>
+        </ul>
+        <p class="note" style="margin-top:8px">Recall@15 ≈ 85-90% trên training labels</p>
+      </div>
+    </div>
+
+    <!-- ══ COLUMN 2 — QWEN QLORA ══ -->
+    <div class="train-col">
+      <div class="train-col-header th-qwen">
+        🤖 Qwen QLoRA Fine-tuning<br>
+        <span style="font-size:12px;font-weight:400;opacity:0.8">Qwen2.5-1.5B-Instruct · Generative NER</span>
+      </div>
+
+      <!-- Data -->
+      <div class="box b-data">
+        <div class="box-title">📁 Input Data</div>
+        <ul>
+          <li>Training JSONL <span class="badge bd-blue">train_split.jsonl</span></li>
+          <li>Optional subsample: N examples (e.g. 30k)</li>
+          <li>Mỗi record: text + annotated spans + labels</li>
+          <li>Label pool: toàn bộ labels xuất hiện trong data</li>
+        </ul>
+      </div>
+
+      <div class="arr"><div class="line"></div><div class="lbl">format per example</div><div class="head"></div></div>
+
+      <!-- Per-example label selection -->
+      <div class="box b-proc">
+        <div class="box-title">🏷️ Per-Example Label Selection</div>
+        <ul>
+          <li><strong>Positive labels</strong>: labels xuất hiện trong example</li>
+          <li><strong>Distractor labels</strong>: random sample từ label pool</li>
+          <li>if &gt;100 labels: 3 distractors</li>
+          <li>if ≤100 labels: 2-5 distractors (max 1/3 total)</li>
+          <li>Mục đích: dạy model phân biệt type có/không có</li>
+        </ul>
+      </div>
+
+      <div class="arr"><div class="line"></div><div class="lbl">build chat messages</div><div class="head"></div></div>
+
+      <!-- Chat format -->
+      <div class="box b-proc">
+        <div class="box-title">💬 Chat Message Format</div>
+        <div class="prompt-block">
+          <div><span class="prompt-role">SYSTEM:</span> <span class="prompt-text">"You are a Vietnamese NER assistant. Extract all entities and return as JSON array. Each element: {"text": mention, "label": TYPE}. Output ONLY valid JSON."</span></div>
+          <div style="margin-top:6px"><span class="prompt-role">USER:</span> <span class="prompt-text">"Entity types: </span><span class="prompt-hl">PERSON, ORGANIZATION, ...</span><span class="prompt-text">\n\nText: </span><span class="prompt-hl">&lt;câu tiếng Việt&gt;</span><span class="prompt-text">"</span></div>
+          <div style="margin-top:6px"><span class="prompt-role">ASSISTANT:</span> <span class="prompt-hl">[{"text": "...", "label": "PERSON"}, ...]</span></div>
+        </div>
+        <p class="note">max_seq_length = 512 tokens · last-token loss masking</p>
+      </div>
+
+      <div class="arr"><div class="line"></div><div class="lbl">load quantized model</div><div class="head"></div></div>
+
+      <!-- Quantized base model -->
+      <div class="box b-model">
+        <div class="box-title">🧠 Qwen2.5-1.5B-Instruct (4-bit Quantized)</div>
+        <ul>
+          <li>1.5B parameters · instruction-following</li>
+          <li><strong>BitsAndBytes NF4</strong> quantization</li>
+          <li>double_quant=True · compute_dtype=bfloat16</li>
+          <li>Giảm VRAM: ~1GB thay vì ~3GB</li>
+        </ul>
+        <p style="margin-top:8px"><span class="badge bd-purple">Qwen/Qwen2.5-1.5B-Instruct</span></p>
+      </div>
+
+      <div class="arr"><div class="line"></div><div class="lbl">inject LoRA layers</div><div class="head"></div></div>
+
+      <!-- LoRA -->
+      <div class="box b-model">
+        <div class="box-title">🔧 LoRA Adapters (PEFT)</div>
+        <ul>
+          <li>Target modules: attention layers</li>
+          <li>rank = r · alpha = r*2 · dropout = 0.05</li>
+          <li>Trainable params: ~1-5% total</li>
+          <li>Base model weights: <strong>frozen</strong></li>
+        </ul>
+      </div>
+
+      <div class="arr"><div class="line"></div><div class="lbl">SFT training loop</div><div class="head"></div></div>
+
+      <!-- Training config -->
+      <div class="box b-train">
+        <div class="box-title">⚙️ Training Config — SFTTrainer (TRL)</div>
+        <ul>
+          <li>Optimizer: <code>AdamW</code></li>
+          <li>Batch size: <strong>32</strong> · Epochs: <strong>3</strong></li>
+          <li>Learning rate: HuggingFace default</li>
+          <li>Gradient accumulation enabled</li>
+          <li>Save best checkpoint by val loss</li>
+        </ul>
+      </div>
+
+      <div class="arr"><div class="line"></div><div class="lbl">save best adapter</div><div class="head"></div></div>
+
+      <!-- Output -->
+      <div class="box b-out">
+        <div class="box-title">💾 Saved Artifacts</div>
+        <ul>
+          <li><code>qwen_adapter/best/</code></li>
+          <li>└ <code>adapter_model.safetensors</code> (~37-74MB)</li>
+          <li>└ <code>adapter_config.json</code> (LoRA config)</li>
+          <li>└ <code>tokenizer.json</code></li>
+          <li>Base model weights <strong>NOT saved</strong> (load from HF)</li>
+        </ul>
+        <p class="note" style="margin-top:8px">Inference: merge adapter vào base lúc load</p>
+      </div>
+    </div>
+
+    <!-- ══ COLUMN 3 — GLINER2 LORA ══ -->
+    <div class="train-col">
+      <div class="train-col-header th-gliner">
+        🔍 GLiNER2 LoRA Fine-tuning<br>
+        <span style="font-size:12px;font-weight:400;opacity:0.8">fastino/gliner2-base-v1 · Span-based NER</span>
+      </div>
+
+      <!-- Data -->
+      <div class="box b-data">
+        <div class="box-title">📁 Input Data</div>
+        <ul>
+          <li>Training JSONL <span class="badge bd-green">train_split.jsonl</span></li>
+          <li>Mỗi record: text + spans với character offsets</li>
+          <li>Format: <code>{"text": "...", "ner": [[start, end, label], ...]}</code></li>
+          <li>Closed-label: 12 canonical entity types</li>
+        </ul>
+      </div>
+
+      <div class="arr"><div class="line"></div><div class="lbl">normalize + merge datasets</div><div class="head"></div></div>
+
+      <!-- Normalize -->
+      <div class="box b-proc">
+        <div class="box-title">⚙️ Data Normalization</div>
+        <ul>
+          <li>Merge nhiều JSONL sources</li>
+          <li>Normalize label names (alias mapping)</li>
+          <li>Filter invalid spans</li>
+          <li>95% / 5% train / val split</li>
+        </ul>
+        <p class="note">Script: <code>src/data_normalize.py</code></p>
+      </div>
+
+      <div class="arr"><div class="line"></div><div class="lbl">load base model</div><div class="head"></div></div>
+
+      <!-- Base model -->
+      <div class="box b-model">
+        <div class="box-title">🧠 GLiNER2 Base Model</div>
+        <ul>
+          <li>Architecture: Encoder + Span head</li>
+          <li>Encoder: DeBERTa-v3 hoặc XLM-R</li>
+          <li>Span representation: bilinear scoring</li>
+          <li>Load: <code>GLiNER2.from_pretrained()</code></li>
+        </ul>
+        <p style="margin-top:8px"><span class="badge bd-teal">fastino/gliner2-base-v1</span></p>
+      </div>
+
+      <div class="arr"><div class="line"></div><div class="lbl">inject LoRA</div><div class="head"></div></div>
+
+      <!-- LoRA -->
+      <div class="box b-model">
+        <div class="box-title">🔧 LoRA Adapters</div>
+        <ul>
+          <li>Target: <code>q_proj</code>, <code>v_proj</code> (attention)</li>
+          <li>r = <strong>8</strong> · alpha = <strong>16</strong> · dropout = <strong>0.1</strong></li>
+          <li>Encoder backbone: <strong>frozen</strong></li>
+          <li>Span head: có thể fine-tune</li>
+        </ul>
+      </div>
+
+      <div class="arr"><div class="line"></div><div class="lbl">training loop</div><div class="head"></div></div>
+
+      <!-- Training config -->
+      <div class="box b-train">
+        <div class="box-title">⚙️ Training Config — GLiNER2Trainer</div>
+        <ul>
+          <li>TrainingConfig với <code>use_lora=True</code></li>
+          <li>Epochs: <strong>3</strong> · Batch size: <strong>4</strong></li>
+          <li>fp16 mixed precision</li>
+          <li>Save checkpoint mỗi N steps</li>
+          <li>Best checkpoint = min val loss</li>
+        </ul>
+        <p class="note">Script: <code>src/train.py</code></p>
+      </div>
+
+      <div class="arr"><div class="line"></div><div class="lbl">save best adapter</div><div class="head"></div></div>
+
+      <!-- Output -->
+      <div class="box b-out">
+        <div class="box-title">💾 Saved Artifacts</div>
+        <ul>
+          <li><code>lora_adapter/best/</code></li>
+          <li>└ <code>adapter_weights.safetensors</code> (~13MB)</li>
+          <li>└ <code>adapter_config.json</code></li>
+          <li>└ <code>training_config.json</code></li>
+          <li>Base model weights <strong>NOT saved</strong></li>
+        </ul>
+        <p class="note" style="margin-top:8px">Inference: merge adapter lúc load, threshold=0.5</p>
+      </div>
+    </div>
+
+  </div><!-- /train-grid -->
+</div><!-- /training-section -->
+
+<div class="separator"></div>
+
+<!-- ═══════════════════════════════════════════════════════════
+     SECTION 2 — INFERENCE FLOW
+═══════════════════════════════════════════════════════════ -->
+<div class="infer-section">
+  <div class="sec-header">
+    <div class="sec-icon" style="background:#200a0a">⚡</div>
+    <div>
+      <div class="sec-title">Inference Flow — Một câu đi qua hệ thống</div>
+      <div class="sec-desc">Từ raw text → label retrieval → NER backend → entity dict</div>
+    </div>
+  </div>
+
+  <div class="infer-flow">
+
+    <!-- INPUT -->
+    <div class="io-node io-input">
+      📝 Input: Câu tiếng Việt
+      <div style="font-size:13px;font-weight:400;margin-top:6px;color:#8b949e">
+        Ví dụ: <em>"Ông Nguyễn Văn A là giám đốc của Công ty TNHH Bình Minh tại Hà Nội từ năm 2020."</em>
+      </div>
+    </div>
+
+    <div class="arr" style="padding:6px 0">
+      <div class="line" style="height:24px"></div>
+      <div class="lbl">batch texts</div>
+      <div class="head"></div>
+    </div>
+
+    <!-- STAGE: LABEL RETRIEVAL -->
+    <div class="stage-card" style="border-color:#388bfd44;">
+      <div class="stage-card-title" style="color:#79c0ff">
+        🏷️ STAGE 1 — Label Retrieval
+        <span class="stage-pill" style="border-color:#388bfd;color:#79c0ff;background:#0c1f3a">
+          Chọn top-K candidate labels từ 3,997 labels
+        </span>
+      </div>
+
+      <div class="three-col">
+
+        <!-- Strategy A: Frequency -->
+        <div>
+          <div class="strategy-header">
+            <span class="badge bd-orange">Strategy A</span>
+            <strong>Frequency-based</strong>
+          </div>
+          <div class="mini-flow">
+            <div class="mini-box">
+              <strong>Scan training data</strong><br>
+              Đếm số lần mỗi label xuất hiện trong toàn bộ corpus
+            </div>
+            <div class="mini-arr">▼</div>
+            <div class="mini-box">
+              <strong>Sort by frequency</strong><br>
+              Xếp 3,997 labels theo count giảm dần
+            </div>
+            <div class="mini-arr">▼</div>
+            <div class="mini-box">
+              <strong>Return top-K (K=100)</strong><br>
+              <em>Same K labels for ALL texts</em><br>
+              Không cần encode text
+            </div>
+          </div>
+          <div class="recall good">Recall@100 ≈ 80%</div>
+          <div class="note">Tốc độ: sub-millisecond · Static · No GPU</div>
+          <div class="note" style="margin-top:4px">Class: <code>FrequencyLabelSelector</code></div>
+        </div>
+
+        <!-- Strategy B: FAISS -->
+        <div class="col-divider">
+          <div class="strategy-header">
+            <span class="badge bd-blue">Strategy B</span>
+            <strong>FAISS Semantic</strong>
+          </div>
+          <div class="mini-flow">
+            <div class="mini-box">
+              <strong>Offline: Build Index</strong><br>
+              Embed mỗi label: <code>"{label}: {description}"</code><br>
+              via sentence-transformers<br>
+              → FAISS <code>IndexFlatIP</code>
+            </div>
+            <div class="mini-arr">▼ runtime</div>
+            <div class="mini-box">
+              <strong>Encode input text</strong><br>
+              <code>embedder.encode(text)</code><br>
+              → 384d query vector
+            </div>
+            <div class="mini-arr">▼</div>
+            <div class="mini-box">
+              <strong>FAISS search</strong><br>
+              <code>index.search(query, k=20)</code><br>
+              → top-20 by cosine similarity<br>
+              <em>Per-text (khác nhau mỗi câu)</em>
+            </div>
+          </div>
+          <div class="recall bad">Recall@20 ≈ 4-5%</div>
+          <div class="note">Cross-modal gap: text ≠ label semantics</div>
+          <div class="note" style="margin-top:4px">Class: <code>LabelVectorStore</code></div>
+        </div>
+
+        <!-- Strategy C: BERT -->
+        <div class="col-divider" style="border-color:#388bfd44;">
+          <div class="strategy-header">
+            <span class="badge bd-blue">Strategy C</span>
+            <strong>BERT Classifier</strong>
+            <span class="badge bd-green" style="margin-left:4px">Recommended</span>
+          </div>
+          <div class="mini-flow">
+            <div class="mini-box" style="border-color:#388bfd44;background:#0c1f3a;">
+              <strong>Load trained model</strong><br>
+              XLM-RoBERTa-base + classifier_head.pt<br>
+              (đã train ở Training Section trên)
+            </div>
+            <div class="mini-arr">▼</div>
+            <div class="mini-box">
+              <strong>Tokenize text</strong><br>
+              max_length=512 · padding/truncation
+            </div>
+            <div class="mini-arr">▼</div>
+            <div class="mini-box">
+              <strong>Forward pass (CPU)</strong><br>
+              XLM-R → [CLS] → Linear → Sigmoid<br>
+              Output: <code>[N_labels]</code> probs
+            </div>
+            <div class="mini-arr">▼</div>
+            <div class="mini-box">
+              <strong>Top-K selection (K=15)</strong><br>
+              Sort logits descending → top-15<br>
+              <em>Per-text · adapts each sentence</em>
+            </div>
+          </div>
+          <div class="recall good">Recall@15 ≈ 85-90%</div>
+          <div class="note">CPU inference (Qwen giữ GPU) · Supervised</div>
+          <div class="note" style="margin-top:4px">Class: <code>BertLabelClassifier</code></div>
+        </div>
+
+      </div><!-- /three-col -->
+
+      <!-- Performance comparison table -->
+      <div style="margin-top:20px;padding-top:16px;border-top:1px solid #30363d;">
+        <div style="font-size:12px;font-weight:700;color:#8b949e;margin-bottom:8px;text-transform:uppercase;letter-spacing:0.5px">So sánh chiến lược retrieval</div>
+        <table class="perf">
+          <tr><th>Strategy</th><th>Recall@K</th><th>Speed</th><th>Per-text?</th><th>Requires</th></tr>
+          <tr>
+            <td>Frequency (K=100)</td>
+            <td class="perf-good">~80%</td>
+            <td class="perf-good">&lt;1ms</td>
+            <td class="perf-warn">No (static)</td>
+            <td>Training data scan</td>
+          </tr>
+          <tr>
+            <td>FAISS (K=20)</td>
+            <td style="color:#f85149">~4-5%</td>
+            <td>~5-10ms</td>
+            <td class="perf-good">Yes</td>
+            <td>Labels CSV + GPU for embed</td>
+          </tr>
+          <tr>
+            <td><strong>BERT (K=15)</strong></td>
+            <td class="perf-good"><strong>~85-90%</strong></td>
+            <td>~20-50ms</td>
+            <td class="perf-good">Yes</td>
+            <td>Trained XLM-R classifier</td>
+          </tr>
+        </table>
+      </div>
+    </div><!-- /stage-card label retrieval -->
+
+    <div class="arr" style="padding:6px 0">
+      <div class="line" style="height:24px"></div>
+      <div class="lbl">top-K candidate labels (ví dụ K=15)</div>
+      <div class="head"></div>
+    </div>
+
+    <!-- STAGE: NER BACKEND -->
+    <div class="stage-card" style="border-color:#6e40c944;">
+      <div class="stage-card-title" style="color:#d2a8ff">
+        ⚙️ STAGE 2 — NER Backend
+        <span class="stage-pill" style="border-color:#6e40c9;color:#d2a8ff;background:#1e0a2e">
+          Extract entities từ text
+        </span>
+      </div>
+
+      <div class="three-col">
+
+        <!-- Backend A: GLiNER2 -->
+        <div>
+          <div class="strategy-header">
+            <span class="badge bd-teal">Backend A</span>
+            <strong>GLiNER2 (Local)</strong>
+          </div>
+          <div class="mini-flow">
+            <div class="mini-box">
+              <strong>Load model</strong><br>
+              GLiNER2.from_pretrained()<br>
+              + load LoRA adapter từ <code>lora_adapter/best/</code>
+            </div>
+            <div class="mini-arr">▼</div>
+            <div class="mini-box">
+              <strong>Span extraction</strong><br>
+              <code>model.batch_extract_entities(</code><br>
+              &nbsp;&nbsp;<code>texts=batch,</code><br>
+              &nbsp;&nbsp;<code>entity_types=labels,</code><br>
+              &nbsp;&nbsp;<code>threshold=0.5,</code><br>
+              &nbsp;&nbsp;<code>include_confidence=True</code><br>
+              <code>)</code>
+            </div>
+            <div class="mini-arr">▼</div>
+            <div class="mini-box">
+              <strong>Bilinear span scoring</strong><br>
+              Mỗi span candidate → score vs mỗi label<br>
+              Filter score &gt; 0.5 threshold
+            </div>
+            <div class="mini-arr">▼</div>
+            <div class="mini-box">
+              Output:<br>
+              <code>{"PERSON": [{"text": "...", "score": 0.95}]}</code>
+            </div>
+          </div>
+          <div class="note" style="margin-top:8px">Fast · GPU · Closed-label</div>
+          <div class="note">File: <code>src/ner_backend.py</code> GLiNER2Backend</div>
+        </div>
+
+        <!-- Backend B: Qwen (MAIN) -->
+        <div class="col-divider" style="border-color:#6e40c944;">
+          <div class="strategy-header">
+            <span class="badge bd-purple">Backend B</span>
+            <strong>Qwen2.5-1.5B (Local)</strong>
+            <span class="badge bd-green">Main path</span>
+          </div>
+          <div class="mini-flow">
+            <div class="mini-box" style="border-color:#6e40c944;background:#1e0a2e;">
+              <strong>Load model</strong><br>
+              Qwen2.5-1.5B (4-bit NF4)<br>
+              + PeftModel.from_pretrained(adapter)
+            </div>
+            <div class="mini-arr">▼</div>
+            <div class="mini-box">
+              <strong>Build prompt per text</strong><br>
+              Combine top-K labels (từ retrieval)<br>
+              + input sentence → chat format<br>
+              (xem Training Section — Chat format)
+            </div>
+            <div class="mini-arr">▼</div>
+            <div class="mini-box">
+              <strong>Generate (autoregressive)</strong><br>
+              <code>model.generate(</code><br>
+              &nbsp;&nbsp;<code>input_ids,</code><br>
+              &nbsp;&nbsp;<code>max_new_tokens=256,</code><br>
+              &nbsp;&nbsp;<code>do_sample=False</code><br>
+              <code>)</code>
+            </div>
+            <div class="mini-arr">▼</div>
+            <div class="mini-box">
+              <strong>Parse JSON output</strong><br>
+              <code>[{"text": "Nguyễn Văn A", "label": "PERSON"}, ...]</code><br>
+              → group by label
+            </div>
+            <div class="mini-arr">▼</div>
+            <div class="mini-box">
+              Output: <code>{"PERSON": ["Nguyễn Văn A"], "ORGANIZATION": ["Công ty TNHH Bình Minh"]}</code>
+            </div>
+          </div>
+          <div class="note" style="margin-top:8px">GPU · Open-label · Generative</div>
+          <div class="note">File: <code>src/qwen_ner.py</code> QwenNERBackend</div>
+        </div>
+
+        <!-- Backend C: LLM API -->
+        <div class="col-divider">
+          <div class="strategy-header">
+            <span class="badge bd-orange">Backend C</span>
+            <strong>LLM API (Remote)</strong>
+          </div>
+          <div class="mini-flow">
+            <div class="mini-box">
+              <strong>AsyncOpenAI client</strong><br>
+              Base URL: OpenRouter API<br>
+              Model: <code>qwen/qwen3-30b-a3b-instruct</code>
+            </div>
+            <div class="mini-arr">▼</div>
+            <div class="mini-box">
+              <strong>Concurrency control</strong><br>
+              <code>asyncio.Semaphore(n=10)</code><br>
+              Batch → async gather calls
+            </div>
+            <div class="mini-arr">▼</div>
+            <div class="mini-box">
+              <strong>Chat completion call</strong><br>
+              Same prompt format as Qwen local<br>
+              (no label retrieval needed — 30B model)<br>
+              Không dùng top-K labels
+            </div>
+            <div class="mini-arr">▼</div>
+            <div class="mini-box">
+              <strong>Parse JSON response</strong><br>
+              Extract entities array
+            </div>
+          </div>
+          <div class="note" style="margin-top:8px">No GPU · Slow (latency) · Accurate</div>
+          <div class="note">File: <code>src/llm_ner.py</code> LLMNERClient</div>
+        </div>
+
+      </div><!-- /three-col backends -->
+    </div><!-- /stage-card ner backend -->
+
+    <div class="arr" style="padding:6px 0">
+      <div class="line" style="height:24px"></div>
+      <div class="lbl">raw predictions</div>
+      <div class="head"></div>
+    </div>
+
+    <!-- STAGE: EVALUATION -->
+    <div class="stage-card" style="border-color:#3fb95044;max-width:800px;margin:0 auto;">
+      <div class="stage-card-title" style="color:#56d364">
+        📊 STAGE 3 — Evaluation &amp; Output
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px;">
+        <div>
+          <div style="font-size:12px;font-weight:700;color:#8b949e;margin-bottom:8px;text-transform:uppercase">Predictions format</div>
+          <div class="result-json">
+            <span class="json-key">"PERSON"</span>: [<span class="json-str">"Nguyễn Văn A"</span>],<br>
+            <span class="json-key">"ORGANIZATION"</span>: [<span class="json-str">"Công ty TNHH Bình Minh"</span>],<br>
+            <span class="json-key">"LOCATION"</span>: [<span class="json-str">"Hà Nội"</span>],<br>
+            <span class="json-key">"DATETIME"</span>: [<span class="json-str">"năm 2020"</span>],<br>
+            <span class="json-key">"ROLE"</span>: [<span class="json-str">"giám đốc"</span>]
+          </div>
+        </div>
+        <div>
+          <div style="font-size:12px;font-weight:700;color:#8b949e;margin-bottom:8px;text-transform:uppercase">Metrics (multi-threshold)</div>
+          <div class="mini-box" style="background:#0b240b;border-color:#2ea043;">
+            <ul style="list-style:none;">
+              <li>Precision = TP / (TP + FP)</li>
+              <li>Recall &nbsp;&nbsp;= TP / (TP + FN)</li>
+              <li>F1 &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;= 2·P·R / (P+R)</li>
+              <li style="margin-top:6px">Scan threshold 0.1→0.9, pick best F1</li>
+              <li>Report per-label + micro/macro</li>
+            </ul>
+          </div>
+          <div style="margin-top:8px;font-size:12px;color:#8b949e">
+            Best results (Qwen+BERT, open-1k):<br>
+            <span style="color:#3fb950;font-weight:700">Micro F1 ≈ ~50%</span> · improved from baseline ~21%
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="arr" style="padding:6px 0">
+      <div class="line" style="height:24px"></div>
+      <div class="head"></div>
+    </div>
+
+    <!-- OUTPUT -->
+    <div class="io-node io-output">
+      ✅ Output: Entity Dictionary + F1 Scores
+      <div style="font-size:13px;font-weight:400;margin-top:6px;color:#8b949e">
+        phase_qwen_results.json · phase3_results.json · report_vi.md
+      </div>
+    </div>
+
+  </div><!-- /infer-flow -->
+</div><!-- /infer-section -->
+
+<div class="separator"></div>
+
+<!-- ═══════════════════════════════════════════════════════════
+     SECTION 3 — PIPELINE OVERVIEW (how training + inference connect)
+═══════════════════════════════════════════════════════════ -->
+<div class="infer-section">
+  <div class="sec-header">
+    <div class="sec-icon" style="background:#1c2433">🗺️</div>
+    <div>
+      <div class="sec-title">Full Pipeline Map — Kết nối Training → Inference</div>
+      <div class="sec-desc">Các artifact được tạo ra ở training và được sử dụng ở inference như thế nào</div>
+    </div>
+  </div>
+
+  <div style="background:#161b22;border:1px solid #30363d;border-radius:10px;padding:24px;">
+    <div style="display:grid;grid-template-columns:1fr auto 1fr auto 1fr;gap:0;align-items:start;">
+
+      <!-- Training artifacts -->
+      <div>
+        <div style="font-size:13px;font-weight:700;color:#8b949e;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:16px">Training Output (artifacts)</div>
+
+        <div class="box b-out" style="margin-bottom:10px;border-radius:6px;">
+          <div class="box-title">BERT Classifier</div>
+          <code>bert_label_classifier/</code><br>
+          <span style="font-size:12px;color:#8b949e">XLM-R + Linear head</span><br>
+          <span style="font-size:12px;color:#8b949e">bert_label_names.json</span>
+        </div>
+
+        <div class="box b-out" style="margin-bottom:10px;border-radius:6px;">
+          <div class="box-title">Qwen LoRA Adapter</div>
+          <code>qwen_adapter/best/</code><br>
+          <span style="font-size:12px;color:#8b949e">adapter_model.safetensors</span>
+        </div>
+
+        <div class="box b-out" style="border-radius:6px;">
+          <div class="box-title">GLiNER2 LoRA Adapter</div>
+          <code>lora_adapter/best/</code><br>
+          <span style="font-size:12px;color:#8b949e">adapter_weights.safetensors</span>
+        </div>
+      </div>
+
+      <!-- Arrow right 1 -->
+      <div style="display:flex;align-items:center;padding:0 20px;margin-top:60px;">
+        <div class="h-arr"><div class="hline" style="width:40px"></div><div class="hhead"></div></div>
+      </div>
+
+      <!-- Inference loading -->
+      <div>
+        <div style="font-size:13px;font-weight:700;color:#8b949e;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:16px">Inference Loading</div>
+
+        <div class="box b-proc" style="margin-bottom:10px;border-radius:6px;">
+          <div class="box-title">BertLabelClassifier.load()</div>
+          AutoModel.from_pretrained(dir)<br>
+          <span style="font-size:12px">load classifier_head.pt</span><br>
+          <span style="font-size:12px">→ run on CPU</span>
+        </div>
+
+        <div class="box b-proc" style="margin-bottom:10px;border-radius:6px;">
+          <div class="box-title">QwenNERBackend.load()</div>
+          Base model (4-bit) + PeftModel<br>
+          <span style="font-size:12px">→ run on GPU</span>
+        </div>
+
+        <div class="box b-proc" style="border-radius:6px;">
+          <div class="box-title">GLiNER2Backend.load()</div>
+          GLiNER2.from_pretrained() + LoRA<br>
+          <span style="font-size:12px">→ run on GPU</span>
+        </div>
+      </div>
+
+      <!-- Arrow right 2 -->
+      <div style="display:flex;align-items:center;padding:0 20px;margin-top:60px;">
+        <div class="h-arr"><div class="hline" style="width:40px"></div><div class="hhead"></div></div>
+      </div>
+
+      <!-- Inference pipeline -->
+      <div>
+        <div style="font-size:13px;font-weight:700;color:#8b949e;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:16px">Inference Pipeline</div>
+
+        <div class="box b-infer" style="margin-bottom:10px;border-radius:6px;">
+          <div class="box-title">Stage 1: Label Retrieval</div>
+          BertLabelClassifier.retrieve_batch(<br>
+          &nbsp;&nbsp;texts, top_k=15<br>
+          ) → <code>per_example_labels</code>
+        </div>
+
+        <div class="box b-infer" style="margin-bottom:10px;border-radius:6px;">
+          <div class="box-title">Stage 2: NER Extraction</div>
+          QwenNERBackend.batch_extract(<br>
+          &nbsp;&nbsp;texts, per_example_labels<br>
+          ) → <code>predictions dict</code>
+        </div>
+
+        <div class="box b-infer" style="border-radius:6px;">
+          <div class="box-title">Stage 3: Evaluation</div>
+          evaluate_predictions(<br>
+          &nbsp;&nbsp;predictions, ground_truth<br>
+          ) → <code>P / R / F1</code>
+        </div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<!-- Footer -->
+<div style="text-align:center;margin-top:40px;font-size:12px;color:#484f58;padding-bottom:24px;">
+  My_GLiNER2 · Vietnamese NER Pipeline · XLM-RoBERTa + Qwen2.5-1.5B + GLiNER2 ·
+  Generated 2026-05-06
+</div>
+
+</body>
+</html>

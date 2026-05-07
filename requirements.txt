@@ -1,35 +1,69 @@
-# CUDA / PyTorch: install torch FIRST with the correct index for your GPU:
-#         CUDA 12.1: pip install torch --index-url https://download.pytorch.org/whl/cu121
-#         CUDA 11.8: pip install torch --index-url https://download.pytorch.org/whl/cu118
-#         CPU only:  pip install torch --index-url https://download.pytorch.org/whl/cpu
+# ============================================================
+# Vietnamese NER Pipeline — Python dependencies
+# ============================================================
 #
-# Then install the rest:
-#         pip install -r requirements.txt
+# STEP 1 — Install PyTorch with the correct CUDA index for your GPU:
+#
+#   CUDA 12.1 (RTX 30/40xx, A100, H100):
+#     pip install torch --index-url https://download.pytorch.org/whl/cu121
+#
+#   CUDA 11.8 (older datacenter GPUs):
+#     pip install torch --index-url https://download.pytorch.org/whl/cu118
+#
+#   CPU only (no GPU):
+#     pip install torch --index-url https://download.pytorch.org/whl/cpu
+#
+# STEP 2 — Install everything else:
+#     pip install -r requirements.txt
+#
+# ============================================================
 
-# Core NER library (local package in GLiNER2 subfolder)
+# -------------------------------------------------------
+# Core NER library  (local package — must be cloned)
+# -------------------------------------------------------
 -e ./GLiNER2
 
-# ML dependencies
-torch
-transformers>=4.30.0
-accelerate>=0.20.0
-numpy>=1.24.0
+# -------------------------------------------------------
+# ML framework
+# -------------------------------------------------------
+torch                           # install with CUDA-specific command above
+transformers>=4.40.0            # Qwen2.5 + XLM-R support (4.40+ required)
+accelerate>=0.28.0              # device placement + distributed training
+numpy>=1.24.0,<2.0              # numpy 2.x breaks several HF libraries
 
-# Label retrieval strategies (optional — install what you need)
-# FAISS strategy:        pip install faiss-gpu sentence-transformers
-# BERT strategy:         (no extra deps — uses torch + transformers above)
-# Frequency strategy:    (no extra deps)
+# -------------------------------------------------------
+# Tokeniser extras  (required for XLM-R and PhoBERT)
+# -------------------------------------------------------
+sentencepiece>=0.1.99
+protobuf>=3.20.0
 
+# -------------------------------------------------------
 # GLiNER2 declared dependencies (also pulled via -e ./GLiNER2)
+# -------------------------------------------------------
 gliner
 pydantic>=2.0.0
 
-# LLM NER support (Approach B)
+# -------------------------------------------------------
+# LLM NER support  (Approach B — OpenRouter API)
+# -------------------------------------------------------
 openai>=1.0.0
 python-dotenv>=1.0.0
 
-# Qwen fine-tuned NER support (Approach C)
-trl>=0.8.0
-peft>=0.6.0
-bitsandbytes>=0.41.0
-datasets>=2.14.0
+# -------------------------------------------------------
+# Qwen fine-tuned NER  (Approach C — QLoRA SFT)
+#
+# IMPORTANT: trl >= 1.0.0 is required.
+#   trl 1.0 removed max_seq_length from SFTConfig/SFTTrainer and changed the
+#   DataCollatorForCompletionOnlyLM signature.  Using trl < 1.0 will cause
+#   silent training collapse (loss computed over full prompt, not just response).
+# -------------------------------------------------------
+trl>=1.0.0
+peft>=0.11.0
+bitsandbytes>=0.43.0            # CUDA 12 support; 0.41+ works for CUDA 11.8
+datasets>=2.18.0
+
+# -------------------------------------------------------
+# Label vector store  (FAISS strategy only — install manually if needed)
+# -------------------------------------------------------
+# faiss-gpu                     # GPU FAISS index
+# sentence-transformers>=2.6.0  # embedding model for FAISS store

@@ -898,25 +898,50 @@ def main() -> None:
     # --qwen-only: fine-tune Qwen + evaluate, skip all GLiNER2 phases
     # -----------------------------------------------------------------------
     if args.qwen_only:
-        logger.info("--qwen-only: running Qwen fine-tune + evaluation only.")
+        logger.info("--qwen-only: running BERT label classifier + Qwen fine-tune + evaluation.")
         pipeline_start = time.perf_counter()
 
-        norm_result, train_split_path, val_split_path = run_phase2(cfg)
+        # ------------------------------------------------------------------
+        # Phase 2: data normalisation + merge + train/val split
+        # Skip entirely if both split files already exist on disk.
+        # ------------------------------------------------------------------
+        train_split_path = cfg.merged_train_path.replace(".jsonl", "_train_split.jsonl")
+        val_split_path   = cfg.merged_train_path.replace(".jsonl", "_val_split.jsonl")
 
-        # Build label store before training (if --labels-csv provided)
+        if os.path.exists(train_split_path) and os.path.exists(val_split_path):
+            logger.info(
+                "Phase 2 already done — skipping data normalisation/merge.\n"
+                "  train split : %s\n"
+                "  val split   : %s",
+                train_split_path, val_split_path,
+            )
+        else:
+            _, train_split_path, val_split_path = run_phase2(cfg)
+
+        # ------------------------------------------------------------------
+        # BERT label classifier (or FAISS / frequency store)
+        # run_build_label_store() has its own internal skip-if-exists logic.
+        # ------------------------------------------------------------------
         run_build_label_store(cfg)
 
+        # ------------------------------------------------------------------
+        # Qwen fine-tuning — skip if best/ adapter already saved
+        # ------------------------------------------------------------------
         if os.path.exists(os.path.join(cfg.qwen_adapter_dir, "best")):
             logger.info("Qwen adapter exists at %s — skipping fine-tuning.", cfg.qwen_adapter_dir)
         else:
             run_phase_qwen_train(cfg, train_split_path, val_split_path)
 
+        # ------------------------------------------------------------------
+        # Qwen evaluation — skip if results already saved
+        # ------------------------------------------------------------------
         if os.path.exists(cfg.phase_qwen_results_path):
             logger.info("Qwen results exist at %s — skipping eval.", cfg.phase_qwen_results_path)
         else:
             run_phase_qwen_eval(cfg)
 
-        logger.info("--qwen-only complete in %.1fs.", time.perf_counter() - pipeline_start)
+        total = time.perf_counter() - pipeline_start
+        logger.info("--qwen-only complete in %.1fs.", total)
         logger.info("Results : %s", cfg.phase_qwen_results_path)
         logger.info("Adapter : %s", cfg.qwen_adapter_dir)
         return

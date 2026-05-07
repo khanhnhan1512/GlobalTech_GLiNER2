@@ -23,8 +23,8 @@ logging.basicConfig(
 
 from bert_label_classifier import BertLabelClassifier
 
-TRAIN_PATH = "data/train/train_openlabels_4k.jsonl"
-SAVE_DIR = "output/runs/xlmr_bert_4k_v1"
+TRAIN_PATH = "data/train/train_open_1k.jsonl"
+SAVE_DIR = "output/runs/xlmr_bert_1k_v1"
 BERT_MODEL = "FacebookAI/xlm-roberta-base"
 
 os.makedirs(SAVE_DIR, exist_ok=True)
