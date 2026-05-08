@@ -210,11 +210,17 @@ def finetune_qwen(
             TrainingArguments,
         )
         from peft import LoraConfig, get_peft_model, TaskType
-        from trl import SFTTrainer, SFTConfig, DataCollatorForCompletionOnlyLM
+        from trl import SFTTrainer, SFTConfig
+        # trl 1.x exports DataCollatorForCompletionOnlyLM from top-level;
+        # trl 2.x moved it to trl.trainer.utils.
+        try:
+            from trl import DataCollatorForCompletionOnlyLM
+        except ImportError:
+            from trl.trainer.utils import DataCollatorForCompletionOnlyLM
     except ImportError as exc:
         raise ImportError(
-            "Qwen fine-tuning requires: trl>=1.0.0,<2.0.0  peft>=0.11  bitsandbytes>=0.43\n"
-            "Install: pip install 'trl>=1.0.0,<2.0.0' peft bitsandbytes"
+            "Qwen fine-tuning requires: trl>=1.0.0  peft>=0.11  bitsandbytes>=0.43\n"
+            "Install: pip install trl peft bitsandbytes"
         ) from exc
 
     if entity_types is None:
@@ -290,7 +296,10 @@ def finetune_qwen(
     # ------------------------------------------------------------------
     best_adapter_dir = os.path.join(cfg.qwen_adapter_dir, "best")
 
-    sft_config = SFTConfig(
+    import inspect as _inspect
+    _sft_params = set(_inspect.signature(SFTConfig.__init__).parameters)
+
+    _sft_kwargs: dict = dict(
         output_dir=cfg.qwen_adapter_dir,
         num_train_epochs=cfg.qwen_epochs,
         per_device_train_batch_size=cfg.qwen_batch_size,
@@ -308,11 +317,16 @@ def finetune_qwen(
         greater_is_better=False,
         logging_steps=10,
         report_to="none",
-        dataset_text_field="text",
-        packing=False,
         gradient_checkpointing=False,
         dataloader_num_workers=0,
     )
+    # trl 2.x removed dataset_text_field and packing from SFTConfig
+    if "dataset_text_field" in _sft_params:
+        _sft_kwargs["dataset_text_field"] = "text"
+    if "packing" in _sft_params:
+        _sft_kwargs["packing"] = False
+
+    sft_config = SFTConfig(**_sft_kwargs)
 
     # Compute loss ONLY on assistant response tokens (not prompt/system/user).
     # Use token IDs to avoid tokenization-in-isolation vs in-context mismatch.
@@ -324,14 +338,23 @@ def finetune_qwen(
         tokenizer=tokenizer,
     )
 
-    trainer = SFTTrainer(
+    _trainer_params = set(_inspect.signature(SFTTrainer.__init__).parameters)
+    _trainer_kwargs: dict = dict(
         model=model,
         args=sft_config,
         train_dataset=train_dataset,
         eval_dataset=val_dataset,
-        peft_config=lora_config,
         data_collator=data_collator,
     )
+    # peft_config accepted in trl 1.x; trl 2.x may use a different mechanism
+    if "peft_config" in _trainer_params:
+        _trainer_kwargs["peft_config"] = lora_config
+    else:
+        # trl 2.x: apply LoRA before passing model to SFTTrainer
+        from peft import get_peft_model
+        _trainer_kwargs["model"] = get_peft_model(model, lora_config)
+
+    trainer = SFTTrainer(**_trainer_kwargs)
 
     logger.info("Starting SFT training...")
     trainer.train()
