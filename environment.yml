@@ -44,9 +44,10 @@ dependencies:
 
         # -------------------------------------------------------
         # Qwen fine-tuned NER  (Approach C — QLoRA SFT)
-        # trl >= 1.0.0 required — see requirements.txt for details
+        # trl>=1.0.0,<2.0.0 required — see requirements.txt for details
+        # trl 2.0 removed DataCollatorForCompletionOnlyLM from public namespace
         # -------------------------------------------------------
-        - trl>=1.0.0
+        - trl>=1.0.0,<2.0.0
         - peft>=0.11.0
         - bitsandbytes>=0.43.0
         - datasets>=2.18.0

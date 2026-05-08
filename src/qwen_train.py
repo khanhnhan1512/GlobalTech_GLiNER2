@@ -213,8 +213,8 @@ def finetune_qwen(
         from trl import SFTTrainer, SFTConfig, DataCollatorForCompletionOnlyLM
     except ImportError as exc:
         raise ImportError(
-            "Qwen fine-tuning requires: trl>=0.8, peft>=0.6, bitsandbytes>=0.41\n"
-            "Install: pip install trl peft bitsandbytes"
+            "Qwen fine-tuning requires: trl>=1.0.0,<2.0.0  peft>=0.11  bitsandbytes>=0.43\n"
+            "Install: pip install 'trl>=1.0.0,<2.0.0' peft bitsandbytes"
         ) from exc
 
     if entity_types is None:

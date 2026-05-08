@@ -52,12 +52,13 @@ python-dotenv>=1.0.0
 # -------------------------------------------------------
 # Qwen fine-tuned NER  (Approach C — QLoRA SFT)
 #
-# IMPORTANT: trl >= 1.0.0 is required.
+# IMPORTANT: trl>=1.0.0,<2.0.0 is required.
 #   trl 1.0 removed max_seq_length from SFTConfig/SFTTrainer and changed the
 #   DataCollatorForCompletionOnlyLM signature.  Using trl < 1.0 will cause
 #   silent training collapse (loss computed over full prompt, not just response).
+#   trl 2.0 removed DataCollatorForCompletionOnlyLM from the public namespace.
 # -------------------------------------------------------
-trl>=1.0.0
+trl>=1.0.0,<2.0.0
 peft>=0.11.0
 bitsandbytes>=0.43.0            # CUDA 12 support; 0.41+ works for CUDA 11.8
 datasets>=2.18.0
