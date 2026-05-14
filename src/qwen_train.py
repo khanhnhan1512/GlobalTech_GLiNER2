@@ -311,12 +311,35 @@ def finetune_qwen(
     # 3. Model with 4-bit quantization
     # ------------------------------------------------------------------
     device_map = "auto" if torch.cuda.is_available() else "cpu"
-    logger.info("Loading model with QLoRA (4-bit NF4) on device_map=%s", device_map)
+
+    # Choose mixed-precision dtype based on GPU capability.
+    # Ampere+ (sm_80+) supports BF16 natively (wider range, no overflow).
+    # Older GPUs fall back to FP16 (requires AMP gradient scaler).
+    # CRITICAL: bnb_4bit_compute_dtype and training fp16/bf16 MUST match —
+    # mismatching (e.g. float16 compute + no fp16 flag) causes NaN LoRA weights
+    # via unscaled float16 gradient overflow, especially on long training runs.
+    _use_bf16 = False
+    _use_fp16 = False
+    _compute_dtype = torch.float16
+    if torch.cuda.is_available():
+        try:
+            major, _ = torch.cuda.get_device_capability()
+            _use_bf16 = major >= 8  # Ampere+ (A100, 3090, 4090, …)
+        except Exception:
+            pass
+        if not _use_bf16:
+            _use_fp16 = True
+        _compute_dtype = torch.bfloat16 if _use_bf16 else torch.float16
+
+    logger.info(
+        "Loading model with QLoRA (4-bit NF4) on device_map=%s  bf16=%s  fp16=%s",
+        device_map, _use_bf16, _use_fp16,
+    )
 
     bnb_config = BitsAndBytesConfig(
         load_in_4bit=True,
         bnb_4bit_quant_type="nf4",
-        bnb_4bit_compute_dtype=torch.float16,
+        bnb_4bit_compute_dtype=_compute_dtype,
         bnb_4bit_use_double_quant=True,
     )
 
@@ -354,8 +377,9 @@ def finetune_qwen(
         per_device_eval_batch_size=cfg.qwen_batch_size,
         gradient_accumulation_steps=cfg.qwen_grad_accum,
         learning_rate=cfg.qwen_lr,
-        fp16=False,
-        bf16=False,
+        fp16=_use_fp16,
+        bf16=_use_bf16,
+        max_grad_norm=1.0,
         warmup_ratio=0.1,
         lr_scheduler_type="cosine",
         eval_strategy="epoch",
