@@ -252,7 +252,10 @@ async def chat_completions(request: Request) -> Response:
     )
     sub_bodies = _build_split_bodies(body, user_idx, types_str, sentences)
     sem = asyncio.Semaphore(MAX_WORKERS)
-    async with httpx.AsyncClient() as client:
+    # trust_env=False: ignore HTTP_PROXY/HTTPS_PROXY/no_proxy env vars. Corporate
+    # HPC proxies often route 127.0.0.1 through themselves and hang — disabling
+    # env detection forces direct localhost connection.
+    async with httpx.AsyncClient(trust_env=False) as client:
         try:
             sub_responses = await asyncio.gather(
                 *(_call_upstream_one(client, b, sem) for b in sub_bodies),
@@ -265,15 +268,26 @@ async def chat_completions(request: Request) -> Response:
                 content={"error": {"message": f"Upstream error: {exc}", "type": "proxy_error"}},
             )
 
-    # Filter failed sub-responses; if all failed, return 502.
+    # Filter failed sub-responses; if all failed, return 502 with diagnostic info.
     ok_responses = [r for r in sub_responses if isinstance(r, dict)]
-    failed = len(sub_responses) - len(ok_responses)
-    if failed:
-        logger.warning("%d/%d sub-requests failed", failed, len(sub_responses))
+    failed_excs = [r for r in sub_responses if isinstance(r, BaseException)]
+    if failed_excs:
+        first = failed_excs[0]
+        logger.warning(
+            "%d/%d sub-requests failed. First exception: %s: %s",
+            len(failed_excs), len(sub_responses),
+            type(first).__name__, first,
+        )
     if not ok_responses:
+        first = failed_excs[0] if failed_excs else None
+        msg = (
+            f"All sub-requests failed. Upstream={UPSTREAM}. "
+            f"First error: {type(first).__name__}: {first}"
+            if first else "All sub-requests failed (unknown reason)."
+        )
         return JSONResponse(
             status_code=502,
-            content={"error": {"message": "All sub-requests failed", "type": "proxy_error"}},
+            content={"error": {"message": msg, "type": "proxy_error"}},
         )
 
     merged = _merge_responses(ok_responses, model_name=body.get("model", "ner_qwen"))
@@ -307,7 +321,7 @@ async def _pure_proxy(
     else:
         body_bytes = await request.body()
 
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(trust_env=False) as client:
         try:
             upstream_resp = await client.request(
                 method=request.method,
@@ -340,6 +354,19 @@ async def _pure_proxy(
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
     import uvicorn
+
+    # Startup health check: ping upstream so config errors fail fast at boot
+    # rather than after a client sends the first request (and waits 2 min).
+    try:
+        with httpx.Client(trust_env=False, timeout=5.0) as c:
+            r = c.get(f"{UPSTREAM}/v1/models")
+            if r.status_code == 200:
+                logger.info("Upstream OK: %s/v1/models → 200", UPSTREAM)
+            else:
+                logger.warning("Upstream returned HTTP %d at %s/v1/models", r.status_code, UPSTREAM)
+    except Exception as exc:
+        logger.warning("Upstream NOT reachable at startup (%s): %s: %s", UPSTREAM, type(exc).__name__, exc)
+        logger.warning("If vLLM is elsewhere: NER_PROXY_UPSTREAM=http://<host>:<port> python scripts/ner_proxy.py")
 
     logger.info("Starting Open-NER 1K Proxy on %s:%d, upstream=%s", HOST, PORT, UPSTREAM)
     uvicorn.run(app, host=HOST, port=PORT, log_level="info")
