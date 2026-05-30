@@ -24,7 +24,11 @@ UPSTREAM = os.getenv("NER_PROXY_UPSTREAM", "http://127.0.0.1:8001").rstrip("/")
 HOST = os.getenv("NER_PROXY_HOST", "0.0.0.0")
 PORT = int(os.getenv("NER_PROXY_PORT", "8002"))
 MAX_WORKERS = int(os.getenv("NER_PROXY_MAX_WORKERS", "8"))
-TIMEOUT_S = float(os.getenv("NER_PROXY_TIMEOUT", "120"))
+TIMEOUT_S = float(os.getenv("NER_PROXY_TIMEOUT", "60"))
+# Cap generation per sub-request. A sentence's NER output is a short JSON array;
+# without a cap, a runaway generation (model not emitting EOS) runs up to
+# max_model_len and hangs the whole request. 1024 is generous for a sentence.
+MAX_TOKENS = int(os.getenv("NER_PROXY_MAX_TOKENS", "1024"))
 
 logging.basicConfig(
     level=logging.INFO,
@@ -143,6 +147,10 @@ def _build_split_bodies(
         )
         # Always disable streaming for sub-requests — we merge before responding.
         clone["stream"] = False
+        # Bound generation so a runaway sentence can't hang the whole request.
+        # Only inject if caller didn't set one — respect explicit client intent.
+        if not clone.get("max_tokens"):
+            clone["max_tokens"] = MAX_TOKENS
         bodies.append(clone)
     return bodies
 
