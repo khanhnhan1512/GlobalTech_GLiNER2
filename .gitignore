@@ -4,6 +4,8 @@
 .cursor/
 /plans
 
+/ontonotes5
+
 *.cpython-310.pyc
 # config files
 config/*.conf

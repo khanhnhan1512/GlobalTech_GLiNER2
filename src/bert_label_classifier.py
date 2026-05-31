@@ -40,6 +40,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
+import time
 from typing import List, Optional
 
 import numpy as np
@@ -61,6 +63,40 @@ _VAL_RATIO = 0.05          # 5% val (284K docs → ~14K val, plenty)
 _MAX_SEQ_LEN = 512         # XLM-R supports up to 512 tokens
 _PATIENCE = 2              # early stopping patience (epochs)
 _LOG_STEPS = 500           # log training loss every N steps
+
+
+def _backup_existing_classifier(target_dir: str) -> Optional[str]:
+    """Back up the BERT classifier artifacts in *target_dir* before they are overwritten.
+
+    Used for in-place continued training (save_dir == load_dir), e.g. growing the
+    "best" run open_1k_v1 with new labels. If continued training regresses, the
+    previous model can be restored from the timestamped backup.
+
+    Copies ``bert_label_classifier/`` and ``bert_label_names.json`` to a sibling
+    ``.bak.<timestamp>`` location. Returns the backup suffix, or None if there was
+    nothing to back up.
+    """
+    bert_dir = os.path.join(target_dir, _BERT_MODEL_DIR)
+    names_file = os.path.join(target_dir, _LABEL_NAMES_FILE)
+    if not (os.path.isdir(bert_dir) or os.path.exists(names_file)):
+        return None
+
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    backed_up = []
+    if os.path.isdir(bert_dir):
+        dst = f"{bert_dir}.bak.{stamp}"
+        shutil.copytree(bert_dir, dst)
+        backed_up.append(os.path.basename(dst))
+    if os.path.exists(names_file):
+        dst = f"{names_file}.bak.{stamp}"
+        shutil.copy2(names_file, dst)
+        backed_up.append(os.path.basename(dst))
+
+    logger.info(
+        "In-place update — backed up existing classifier before overwrite: %s",
+        ", ".join(backed_up),
+    )
+    return stamp
 
 
 class BertLabelClassifier:
@@ -273,6 +309,212 @@ class BertLabelClassifier:
             logger.info("GPU memory released after BERT training.")
 
         return cls(model, tokenizer, label_names, "cpu")
+
+    # ------------------------------------------------------------------
+    # Continued training — expand existing classifier with new labels
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def build_continued(
+        cls,
+        train_path: str,
+        load_dir: str,
+        save_dir: str,
+        epochs: int = 2,
+        lr: float = 1e-5,
+    ) -> "BertLabelClassifier":
+        """Continue training an existing classifier on new data, expanding with new labels.
+
+        Loads the existing BERT encoder + head from load_dir, scans train_path for new
+        labels not already in the existing vocabulary, expands the head (Xavier init for
+        new neurons), then fine-tunes on the new data with a lower LR and fewer epochs.
+
+        Parameters
+        ----------
+        train_path : path to new training JSONL (e.g. train_cluener_formatted.jsonl)
+        load_dir   : directory of existing BertLabelClassifier (e.g. output/runs/open_1k_v1)
+        save_dir   : where to save the updated model
+        epochs     : fine-tuning epochs (default 2, lower than initial 3)
+        lr         : learning rate (default 1e-5, lower than initial 2e-5)
+        """
+        import torch
+        from transformers import AutoTokenizer, AutoModel
+        from torch.utils.data import DataLoader
+        from torch import nn
+        from torch.optim import AdamW
+        from transformers import get_linear_schedule_with_warmup
+
+        # Step 1: Load existing model and label vocabulary
+        bert_save_dir = os.path.join(load_dir, _BERT_MODEL_DIR)
+        label_names_path = os.path.join(load_dir, _LABEL_NAMES_FILE)
+        for p in (bert_save_dir, label_names_path):
+            if not os.path.exists(p):
+                raise FileNotFoundError(
+                    f"Existing BertLabelClassifier not found: {p}\n"
+                    "Provide a valid load_dir."
+                )
+
+        with open(label_names_path, "r", encoding="utf-8") as f:
+            existing_label_names = json.load(f)["label_names"]
+        existing_label_set = set(existing_label_names)
+
+        logger.info("Loaded existing classifier: %d labels from %s", len(existing_label_names), load_dir)
+
+        # Step 2: Load new training data, discover new labels
+        new_label_names_all, examples = _load_train_data(train_path)
+        new_labels = [l for l in new_label_names_all if l not in existing_label_set]
+        logger.info(
+            "New data: %d examples, %d total labels, %d NEW labels: %s",
+            len(examples), len(new_label_names_all), len(new_labels), new_labels,
+        )
+
+        # Merged label list: existing labels first (indices preserved), new labels appended
+        merged_label_names = existing_label_names + new_labels
+        num_labels_old = len(existing_label_names)
+        num_labels_new = len(merged_label_names)
+        label_index = {l: i for i, l in enumerate(merged_label_names)}
+
+        # Step 3: Load tokenizer + BERT encoder from existing checkpoint
+        logger.info("Loading tokenizer and encoder from: %s", bert_save_dir)
+        tokenizer = AutoTokenizer.from_pretrained(bert_save_dir, use_fast=True)
+        bert = AutoModel.from_pretrained(bert_save_dir)
+        hidden_size = bert.config.hidden_size
+
+        # Step 4: Load existing head and expand if new labels exist
+        old_head = nn.Linear(hidden_size, num_labels_old)
+        head_path = os.path.join(bert_save_dir, "classifier_head.pt")
+        old_head.load_state_dict(torch.load(head_path, map_location="cpu"))
+
+        if new_labels:
+            # Expand: new head with old weights copied, new neurons Xavier-initialised
+            new_head = nn.Linear(hidden_size, num_labels_new)
+            with torch.no_grad():
+                new_head.weight[:num_labels_old] = old_head.weight
+                new_head.bias[:num_labels_old] = old_head.bias
+                nn.init.xavier_uniform_(new_head.weight[num_labels_old:].unsqueeze(0))
+                nn.init.zeros_(new_head.bias[num_labels_old:])
+            classifier_head = new_head
+            logger.info(
+                "Head expanded: %d → %d neurons (%d new labels)",
+                num_labels_old, num_labels_new, len(new_labels),
+            )
+        else:
+            classifier_head = old_head
+            logger.info("No new labels — fine-tuning existing head only.")
+
+        device = "cuda" if _cuda_available() else "cpu"
+        logger.info("Fine-tuning on device: %s", device)
+
+        class _NERLabelModel(nn.Module):
+            def __init__(self, bert, head):
+                super().__init__()
+                self.bert = bert
+                self.head = head
+            def forward(self, input_ids, attention_mask):
+                out = self.bert(input_ids=input_ids, attention_mask=attention_mask)
+                return self.head(out.last_hidden_state[:, 0, :])
+
+        model = _NERLabelModel(bert, classifier_head).to(device)
+
+        # Step 5: pos_weight on new data only (fine-tuning signal)
+        import numpy as np
+        pos_counts = np.zeros(num_labels_new, dtype=np.float32)
+        for _, label_set in examples:
+            for l in label_set:
+                if l in label_index:
+                    pos_counts[label_index[l]] += 1
+        neg_counts = len(examples) - pos_counts
+        pos_counts = np.clip(pos_counts, 1, None)
+        pos_weight = np.clip(neg_counts / pos_counts, 1.0, 100.0)
+        pos_weight_tensor = torch.tensor(pos_weight, dtype=torch.float32).to(device)
+        loss_fn = nn.BCEWithLogitsLoss(pos_weight=pos_weight_tensor)
+
+        # Step 6: DataLoader
+        import random
+        rng = random.Random(42)
+        rng.shuffle(examples)
+        val_n = max(100, int(len(examples) * _VAL_RATIO))
+        val_examples  = examples[:val_n]
+        train_examples = examples[val_n:]
+        logger.info("Split: %d train, %d val", len(train_examples), len(val_examples))
+
+        train_ds = _LabelDataset(train_examples, tokenizer, label_index, num_labels_new, _MAX_SEQ_LEN)
+        val_ds   = _LabelDataset(val_examples,   tokenizer, label_index, num_labels_new, _MAX_SEQ_LEN)
+        train_loader = DataLoader(train_ds, batch_size=_BATCH_SIZE, shuffle=True,  num_workers=0)
+        val_loader   = DataLoader(val_ds,   batch_size=_BATCH_SIZE * 2, shuffle=False, num_workers=0)
+
+        # Step 7: Optimizer + scheduler (lower LR for continued training)
+        optimizer = AdamW(model.parameters(), lr=lr, weight_decay=0.01)
+        total_steps = len(train_loader) * epochs
+        scheduler = get_linear_schedule_with_warmup(
+            optimizer, int(total_steps * 0.06), total_steps
+        )
+
+        # Step 8: Fine-tuning loop
+        logger.info("Continued fine-tuning: %d epochs, lr=%g", epochs, lr)
+        best_val_loss = float("inf")
+        best_state = None
+
+        for epoch in range(1, epochs + 1):
+            model.train()
+            running_loss = 0.0
+            for step, batch in enumerate(train_loader, 1):
+                input_ids      = batch["input_ids"].to(device)
+                attention_mask = batch["attention_mask"].to(device)
+                targets        = batch["labels"].to(device)
+                optimizer.zero_grad()
+                loss = loss_fn(model(input_ids, attention_mask), targets)
+                loss.backward()
+                nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                optimizer.step()
+                scheduler.step()
+                running_loss += loss.item()
+                if step % _LOG_STEPS == 0:
+                    logger.info("  Epoch %d step %d/%d — loss: %.4f",
+                                epoch, step, len(train_loader), running_loss / step)
+
+            model.eval()
+            val_loss = 0.0
+            with torch.no_grad():
+                for batch in val_loader:
+                    logits = model(batch["input_ids"].to(device), batch["attention_mask"].to(device))
+                    val_loss += loss_fn(logits, batch["labels"].to(device)).item()
+            avg_val = val_loss / len(val_loader)
+            logger.info("Epoch %d — train: %.4f, val: %.4f", epoch, running_loss / len(train_loader), avg_val)
+
+            if avg_val < best_val_loss - 1e-4:
+                best_val_loss = avg_val
+                best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
+                logger.info("  → New best val loss: %.4f", best_val_loss)
+
+        if best_state is not None:
+            model.load_state_dict(best_state)
+
+        # Step 9: Save
+        os.makedirs(save_dir, exist_ok=True)
+        # In-place update (save_dir == load_dir): back up the existing classifier
+        # first so the previous best model can be restored if this run regresses.
+        if os.path.abspath(load_dir) == os.path.abspath(save_dir):
+            _backup_existing_classifier(save_dir)
+        out_bert_dir = os.path.join(save_dir, _BERT_MODEL_DIR)
+        os.makedirs(out_bert_dir, exist_ok=True)
+        model.bert.save_pretrained(out_bert_dir)
+        tokenizer.save_pretrained(out_bert_dir)
+        torch.save(classifier_head.state_dict(), os.path.join(out_bert_dir, "classifier_head.pt"))
+        with open(os.path.join(save_dir, _LABEL_NAMES_FILE), "w", encoding="utf-8") as f:
+            json.dump({"label_names": merged_label_names}, f, ensure_ascii=False)
+
+        logger.info(
+            "BertLabelClassifier (continued) saved to %s — %d labels total (%d new)",
+            out_bert_dir, num_labels_new, len(new_labels),
+        )
+
+        model.to("cpu")
+        if _cuda_available():
+            import torch as _t
+            _t.cuda.empty_cache()
+
+        return cls(model, tokenizer, merged_label_names, "cpu")
 
     # ------------------------------------------------------------------
     # Persistence

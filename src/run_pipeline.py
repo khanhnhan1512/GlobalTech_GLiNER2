@@ -31,6 +31,7 @@ import io
 import json
 import logging
 import os
+import shutil
 import sys
 import time
 from typing import Optional
@@ -220,11 +221,49 @@ def run_build_label_store(cfg: PipelineConfig) -> Optional[object]:
     if cfg.label_strategy == "bert":
         from bert_label_classifier import BertLabelClassifier
 
+        bert_continue_from = getattr(cfg, "bert_continue_from", None)
+
+        # ------------------------------------------------------------------
+        # Continued (incremental) training — takes precedence over the
+        # skip-if-exists guard below so it works for IN-PLACE updates where
+        # run_dir == bert_continue_from (e.g. growing the best run open_1k_v1
+        # with new labels). build_continued() backs up the existing classifier
+        # before overwriting.
+        # ------------------------------------------------------------------
+        if bert_continue_from and BertLabelClassifier.exists(bert_continue_from):
+            # Use the EXPLICIT --train-file as the new-data source. We must NOT
+            # fall back to merged_train_path: inside an existing run_dir it holds
+            # the ORIGINAL data, which would shadow the new increment.
+            train_src = cfg.train_company_path
+            if not train_src or not os.path.exists(train_src):
+                logger.error(
+                    "--bert-continue-from set but --train-file not found: %s\n"
+                    "Continued training needs the new dataset passed via --train-file.",
+                    train_src,
+                )
+                return None
+            logger.info(
+                "Continuing BERT training from: %s → %s (new data: %s)",
+                bert_continue_from, cfg.run_dir, train_src,
+            )
+            with _Timer("Continued BertLabelClassifier fine-tuning"):
+                classifier = BertLabelClassifier.build_continued(
+                    train_path=train_src,
+                    load_dir=bert_continue_from,
+                    save_dir=cfg.run_dir,
+                )
+            logger.info(
+                "BERT label classifier ready: %d labels, top_k=%d",
+                len(classifier), cfg.label_store_top_k,
+            )
+            classifier.unload()
+            return classifier
+
         if BertLabelClassifier.exists(cfg.run_dir):
             logger.info("BERT label classifier already exists in run_dir — skipping training.")
             return BertLabelClassifier.load(cfg.run_dir)
 
-        # Prefer merged train if it exists; fall back to raw train file
+        # Fresh training — prefer merged train if it exists; fall back to raw train file
         train_src = (
             cfg.merged_train_path
             if os.path.exists(cfg.merged_train_path)
@@ -726,6 +765,20 @@ def parse_args() -> argparse.Namespace:
         ),
     )
 
+    # --- BERT continued training ---
+    parser.add_argument(
+        "--bert-continue-from",
+        default=None,
+        metavar="RUN_DIR",
+        help=(
+            "Path (or run_id) of an existing BertLabelClassifier to continue training from. "
+            "Loads the existing encoder + head, expands with any new labels found in "
+            "--train-file, then fine-tunes with a lower LR. "
+            "E.g.: --bert-continue-from output/runs/open_1k_v1 "
+            "or just --bert-continue-from open_1k_v1"
+        ),
+    )
+
     # --- Comparison mode ---
     parser.add_argument(
         "--compare",
@@ -837,6 +890,19 @@ def main() -> None:
     if args.qwen_eval_max_samples is not None:
         cfg.qwen_eval_max_samples = args.qwen_eval_max_samples
         logger.info("--qwen-eval-max-samples: %d", cfg.qwen_eval_max_samples)
+    if getattr(args, "bert_continue_from", None):
+        bcf = args.bert_continue_from
+        # Accept bare run_id (e.g. "open_1k_v1") or full path
+        if not os.path.isabs(bcf) and not os.path.isdir(bcf):
+            bcf = os.path.join(_PROJECT_ROOT, "output", "runs", bcf)
+        bcf = os.path.normpath(bcf)
+        if not os.path.isdir(bcf):
+            logger.error("--bert-continue-from not found: %s", bcf)
+            sys.exit(1)
+        cfg.bert_continue_from = bcf
+        logger.info("--bert-continue-from: %s", bcf)
+    else:
+        cfg.bert_continue_from = None
 
     # Create output directories now that all overrides are applied.
     cfg.ensure_output_dirs()
@@ -908,7 +974,21 @@ def main() -> None:
         train_split_path = cfg.merged_train_path.replace(".jsonl", "_train_split.jsonl")
         val_split_path   = cfg.merged_train_path.replace(".jsonl", "_val_split.jsonl")
 
-        if os.path.exists(train_split_path) and os.path.exists(val_split_path):
+        # In-place continued-BERT update (run_dir == bert-continue-from): the
+        # original merged data + Qwen adapter already live here and must NOT be
+        # regenerated/overwritten. BERT continued training reads --train-file
+        # directly, so Phase 2 is unnecessary here.
+        _bcf = getattr(cfg, "bert_continue_from", None)
+        _inplace_continue = bool(_bcf) and (
+            os.path.abspath(_bcf) == os.path.abspath(cfg.run_dir)
+        )
+
+        if _inplace_continue:
+            logger.info(
+                "In-place BERT update — skipping Phase 2 to protect original data in %s.",
+                cfg.run_dir,
+            )
+        elif os.path.exists(train_split_path) and os.path.exists(val_split_path):
             logger.info(
                 "Phase 2 already done — skipping data normalisation/merge.\n"
                 "  train split : %s\n"
@@ -933,11 +1013,24 @@ def main() -> None:
             run_phase_qwen_train(cfg, train_split_path, val_split_path)
 
         # ------------------------------------------------------------------
-        # Qwen evaluation — skip if results already saved
+        # Qwen evaluation — skip if results already saved.
+        # EXCEPTION: when BERT was just continued-trained (--bert-continue-from),
+        # the label selector changed, so any cached results are stale → force a
+        # fresh eval and back up the old results file first.
         # ------------------------------------------------------------------
-        if os.path.exists(cfg.phase_qwen_results_path):
+        _bert_updated = bool(getattr(cfg, "bert_continue_from", None))
+        if os.path.exists(cfg.phase_qwen_results_path) and not _bert_updated:
             logger.info("Qwen results exist at %s — skipping eval.", cfg.phase_qwen_results_path)
         else:
+            if _bert_updated and os.path.exists(cfg.phase_qwen_results_path):
+                _bak = "%s.bak.%s" % (
+                    cfg.phase_qwen_results_path, time.strftime("%Y%m%d_%H%M%S"),
+                )
+                shutil.copy2(cfg.phase_qwen_results_path, _bak)
+                logger.info(
+                    "BERT updated — re-running Qwen eval. Old results backed up: %s",
+                    os.path.basename(_bak),
+                )
             run_phase_qwen_eval(cfg)
 
         total = time.perf_counter() - pipeline_start
