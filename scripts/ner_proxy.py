@@ -24,11 +24,21 @@ UPSTREAM = os.getenv("NER_PROXY_UPSTREAM", "http://127.0.0.1:8001").rstrip("/")
 HOST = os.getenv("NER_PROXY_HOST", "0.0.0.0")
 PORT = int(os.getenv("NER_PROXY_PORT", "8002"))
 MAX_WORKERS = int(os.getenv("NER_PROXY_MAX_WORKERS", "8"))
-TIMEOUT_S = float(os.getenv("NER_PROXY_TIMEOUT", "60"))
-# Cap generation per sub-request. A sentence's NER output is a short JSON array;
-# without a cap, a runaway generation (model not emitting EOS) runs up to
-# max_model_len and hangs the whole request. 1024 is generous for a sentence.
-MAX_TOKENS = int(os.getenv("NER_PROXY_MAX_TOKENS", "1024"))
+# Per-sub-request timeout. Each sentence finishes in a few seconds; a stalled
+# upstream sequence should fail fast instead of blocking the whole merge.
+TIMEOUT_S = float(os.getenv("NER_PROXY_TIMEOUT", "30"))
+# Cap generation per sub-request. A sentence's NER output is a short JSON array
+# (~120 tokens; local eval used max_new_tokens=128). 256 bounds worst-case
+# generation well under the timeout even if upstream throughput collapses.
+MAX_TOKENS = int(os.getenv("NER_PROXY_MAX_TOKENS", "256"))
+# Force greedy decoding (temperature=0) to match how the model was trained/
+# evaluated (do_sample=False). The caller usually omits temperature, so vLLM
+# would otherwise sample at its default (0.7/1.0) — off-distribution for this
+# SFT'd model, which leaks off-spec labels and risks non-terminating draws.
+FORCE_GREEDY = os.getenv("NER_PROXY_FORCE_GREEDY", "1") == "1"
+# Drop entities whose label is not in the caller's requested "Entity types".
+# Enforces the request contract (e.g. asked PERSON,ORGANIZATION → no LOCATION).
+FILTER_LABELS = os.getenv("NER_PROXY_FILTER_LABELS", "1") == "1"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -117,16 +127,42 @@ async def _call_upstream_one(
     client: httpx.AsyncClient,
     body: Dict[str, Any],
     sem: asyncio.Semaphore,
+    idx: int = -1,
 ) -> Dict[str, Any]:
-    """Forward 1 request to upstream vLLM; return parsed JSON response."""
+    """Forward 1 request to upstream vLLM; return parsed JSON response.
+
+    Logs per-sentence elapsed + finish_reason so a hang can be pinpointed:
+      - finish_reason="length" → generation hit the max_tokens cap (bounded but
+        slow); raise the cap or it's genuine output.
+      - a timeout with NO finish_reason → upstream produced no response at all,
+        i.e. a server-side stall (vLLM scheduler / LoRA throughput collapse).
+    """
     async with sem:
-        resp = await client.post(
-            f"{UPSTREAM}/v1/chat/completions",
-            json=body,
-            timeout=TIMEOUT_S,
+        t0 = time.perf_counter()
+        try:
+            resp = await client.post(
+                f"{UPSTREAM}/v1/chat/completions",
+                json=body,
+                timeout=TIMEOUT_S,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:
+            dt = time.perf_counter() - t0
+            logger.warning(
+                "sent[%d] FAILED after %.1fs: %s: %s",
+                idx, dt, type(exc).__name__, exc,
+            )
+            raise
+        dt = time.perf_counter() - t0
+        choice0 = (data.get("choices") or [{}])[0]
+        finish = choice0.get("finish_reason")
+        ctoks = (data.get("usage") or {}).get("completion_tokens")
+        logger.info(
+            "sent[%d] OK in %.1fs finish_reason=%s completion_tokens=%s",
+            idx, dt, finish, ctoks,
         )
-        resp.raise_for_status()
-        return resp.json()
+        return data
 
 
 def _build_split_bodies(
@@ -148,9 +184,14 @@ def _build_split_bodies(
         # Always disable streaming for sub-requests — we merge before responding.
         clone["stream"] = False
         # Bound generation so a runaway sentence can't hang the whole request.
-        # Only inject if caller didn't set one — respect explicit client intent.
-        if not clone.get("max_tokens"):
+        # `is None` (not falsy) so an explicit max_tokens:0 isn't silently overridden.
+        if clone.get("max_tokens") is None:
             clone["max_tokens"] = MAX_TOKENS
+        # Match training-time greedy decoding (do_sample=False). Only inject when
+        # the caller omitted temperature — respect an explicit client choice.
+        if FORCE_GREEDY and clone.get("temperature") is None:
+            clone["temperature"] = 0
+            clone["top_p"] = 1.0
         bodies.append(clone)
     return bodies
 
@@ -158,17 +199,21 @@ def _build_split_bodies(
 def _merge_responses(
     sub_responses: List[Dict[str, Any]],
     model_name: str,
+    allowed_labels: Optional[set] = None,
 ) -> Dict[str, Any]:
     """Combine N upstream responses → 1 ChatCompletion response.
 
     - content: dedupe (text, label) preserving first-seen order, re-serialise as JSON array.
     - usage:   sum prompt_tokens + completion_tokens across sub-responses.
+    - allowed_labels: if set, drop entities whose label isn't in this set
+      (enforces the caller's requested "Entity types"). Compare uppercased.
     """
     seen: set[Tuple[str, str]] = set()
     merged_entities: List[Dict[str, str]] = []
     prompt_tokens = 0
     completion_tokens = 0
     finish_reason = "stop"
+    dropped = 0
 
     for sub in sub_responses:
         usage = sub.get("usage") or {}
@@ -181,13 +226,21 @@ def _merge_responses(
         content = (choices[0].get("message") or {}).get("content") or ""
         for ent in _parse_entities(content):
             key = (ent["text"].strip(), ent["label"].strip().upper())
-            if key[0] and key[1] and key not in seen:
+            if not (key[0] and key[1]):
+                continue
+            if allowed_labels is not None and key[1] not in allowed_labels:
+                dropped += 1
+                continue
+            if key not in seen:
                 seen.add(key)
                 merged_entities.append({"text": key[0], "label": key[1]})
         # If any sub-response hit length limit, surface that as finish_reason.
         sub_finish = choices[0].get("finish_reason")
         if sub_finish and sub_finish != "stop":
             finish_reason = sub_finish
+
+    if dropped:
+        logger.info("Dropped %d entity/entities with labels outside requested types", dropped)
 
     merged_content = json.dumps(merged_entities, ensure_ascii=False)
     return {
@@ -258,6 +311,8 @@ async def chat_completions(request: Request) -> Response:
         len(sentences),
         MAX_WORKERS,
     )
+    for _i, _s in enumerate(sentences):
+        logger.info("  sent[%d] (%d chars): %s", _i, len(_s), _s[:160])
     sub_bodies = _build_split_bodies(body, user_idx, types_str, sentences)
     sem = asyncio.Semaphore(MAX_WORKERS)
     # trust_env=False: ignore HTTP_PROXY/HTTPS_PROXY/no_proxy env vars. Corporate
@@ -266,7 +321,8 @@ async def chat_completions(request: Request) -> Response:
     async with httpx.AsyncClient(trust_env=False) as client:
         try:
             sub_responses = await asyncio.gather(
-                *(_call_upstream_one(client, b, sem) for b in sub_bodies),
+                *(_call_upstream_one(client, b, sem, idx=i)
+                  for i, b in enumerate(sub_bodies)),
                 return_exceptions=True,
             )
         except Exception as exc:
@@ -286,6 +342,13 @@ async def chat_completions(request: Request) -> Response:
             len(failed_excs), len(sub_responses),
             type(first).__name__, first,
         )
+        # sub_responses preserves input order → index maps to sentences[i].
+        for i, r in enumerate(sub_responses):
+            if isinstance(r, BaseException):
+                logger.warning(
+                    "  -> sent[%d] failed: %s | text=%s",
+                    i, type(r).__name__, sentences[i][:160],
+                )
     if not ok_responses:
         first = failed_excs[0] if failed_excs else None
         msg = (
@@ -298,7 +361,14 @@ async def chat_completions(request: Request) -> Response:
             content={"error": {"message": msg, "type": "proxy_error"}},
         )
 
-    merged = _merge_responses(ok_responses, model_name=body.get("model", "ner_qwen"))
+    allowed = None
+    if FILTER_LABELS:
+        allowed = {t.strip().upper() for t in types_str.split(",") if t.strip()}
+    merged = _merge_responses(
+        ok_responses,
+        model_name=body.get("model", "ner_qwen"),
+        allowed_labels=allowed,
+    )
     return JSONResponse(content=merged)
 
 
