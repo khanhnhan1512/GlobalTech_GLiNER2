@@ -31,22 +31,22 @@ Run (in the `ner-pipeline` conda env, from the repo root):
     python scripts/ner_gateway.py
 
 Then the user only sends raw text:
-    curl -s -X POST http://127.0.0.1:8003/ner \
+    curl -s -X POST http://127.0.0.1:18003/ner \
       -H "Content-Type: application/json" \
       -d '{"text": "Nguyễn Văn A sống ở Hà Nội."}'
 
 Env vars (all optional):
     NER_RUN_DIR        run dir with the BERT classifier   (default output/runs/open_1k_v1)
-    NER_UPSTREAM       Qwen OpenAI endpoint               (default http://127.0.0.1:18001)
-                       -> point at vLLM (18001) to match eval exactly (whole text,
-                          no sentence split), or at ner_proxy (8002) for the
-                          sentence-split path.
+    NER_UPSTREAM       NER endpoint to call               (default http://127.0.0.1:18002)
+                       -> defaults to ner_proxy (18002) so long paragraphs get
+                          sentence-split. Point at vLLM (18001) directly to match
+                          eval exactly (whole text, no split).
     NER_MODEL_NAME     model/LoRA name to request         (default open_1k_v1)
     NER_TOP_K          labels BERT routes per text        (default 20, matches eval)
     NER_MAX_TOKENS     generation cap per request         (default 256)
     NER_FILTER_LABELS  drop entities whose label isn't    (default 1)
                        in the routed set
-    NER_GATEWAY_HOST / NER_GATEWAY_PORT                   (default 0.0.0.0 / 8003)
+    NER_GATEWAY_HOST / NER_GATEWAY_PORT                   (default 0.0.0.0 / 18003)
 """
 from __future__ import annotations
 
@@ -74,14 +74,14 @@ os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1,0.0.0.0")
 
 # --- Config ---------------------------------------------------------------
 RUN_DIR = os.getenv("NER_RUN_DIR", os.path.join(_REPO_ROOT, "output", "runs", "open_1k_v1"))
-UPSTREAM = os.getenv("NER_UPSTREAM", "http://127.0.0.1:18001").rstrip("/")
+UPSTREAM = os.getenv("NER_UPSTREAM", "http://127.0.0.1:18002").rstrip("/")  # ner_proxy (split); use 18001 for vLLM direct
 MODEL_NAME = os.getenv("NER_MODEL_NAME", "open_1k_v1")
 TOP_K = int(os.getenv("NER_TOP_K", "20"))           # matches config.label_store_top_k
 MAX_TOKENS = int(os.getenv("NER_MAX_TOKENS", "256"))
 FILTER_LABELS = os.getenv("NER_FILTER_LABELS", "1") == "1"
 TIMEOUT_S = float(os.getenv("NER_TIMEOUT", "60"))
 HOST = os.getenv("NER_GATEWAY_HOST", "0.0.0.0")
-PORT = int(os.getenv("NER_GATEWAY_PORT", "8003"))
+PORT = int(os.getenv("NER_GATEWAY_PORT", "18003"))
 
 # EXACT system prompt the Qwen LoRA was trained/eval'd with (src/qwen_ner.py).
 # Changing a single word here moves the model off-distribution.

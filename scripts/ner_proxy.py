@@ -20,9 +20,11 @@ from fastapi.responses import JSONResponse
 os.environ.setdefault("no_proxy", "localhost,127.0.0.1,0.0.0.0")
 os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1,0.0.0.0")
 
-UPSTREAM = os.getenv("NER_PROXY_UPSTREAM", "http://127.0.0.1:8001").rstrip("/")
+# Defaults use the 18xxx range: vLLM upstream on 18001, this proxy on 18002.
+# (Avoids the 800x ports that are commonly already taken on the shared HPC node.)
+UPSTREAM = os.getenv("NER_PROXY_UPSTREAM", "http://127.0.0.1:18001").rstrip("/")
 HOST = os.getenv("NER_PROXY_HOST", "0.0.0.0")
-PORT = int(os.getenv("NER_PROXY_PORT", "8002"))
+PORT = int(os.getenv("NER_PROXY_PORT", "18002"))
 MAX_WORKERS = int(os.getenv("NER_PROXY_MAX_WORKERS", "8"))
 # Per-sub-request timeout. Each sentence finishes in a few seconds; a stalled
 # upstream sequence should fail fast instead of blocking the whole merge.

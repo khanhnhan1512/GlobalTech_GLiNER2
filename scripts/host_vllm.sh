@@ -14,13 +14,14 @@
 #       training -> degraded / empty output.
 #   --max-lora-rank 16 : adapter was trained with r=16 (adapter_config.json).
 #
-# Pairing:  this server (port 8001)  <--  scripts/ner_proxy.py (port 8002)
-# The proxy's default upstream is http://127.0.0.1:8001, so keep PORT=8001
-# unless you also set NER_PROXY_UPSTREAM when launching the proxy.
+# Pairing:  this server (port 18001)  <--  scripts/ner_proxy.py (port 18002)
+# The proxy's default upstream is http://127.0.0.1:18001, matching PORT below.
+# Ports use the 18xxx range to avoid the commonly-occupied 800x ports on the
+# shared HPC node.
 #
 # Usage:
 #   bash scripts/host_vllm.sh
-#   PORT=8001 GPU_MEM_UTIL=0.90 bash scripts/host_vllm.sh
+#   PORT=18001 GPU_MEM_UTIL=0.30 bash scripts/host_vllm.sh
 #
 # Client must request the model by the LoRA name (default: open_1k_v1).
 # ============================================================================
@@ -37,10 +38,10 @@ ADAPTER_DIR="${ADAPTER_DIR:-${REPO_ROOT}/output/runs/${RUN_ID}/qwen_adapter/best
 LORA_NAME="${LORA_NAME:-${RUN_ID}}"          # client uses this as `model`
 MAX_LORA_RANK="${MAX_LORA_RANK:-16}"         # adapter r=16
 HOST="${HOST:-0.0.0.0}"
-PORT="${PORT:-8001}"                         # matches ner_proxy default upstream
+PORT="${PORT:-18001}"                        # matches ner_proxy default upstream (18xxx avoids busy 800x)
 DTYPE="${DTYPE:-bfloat16}"                   # H100/L40 native bf16
 MAX_MODEL_LEN="${MAX_MODEL_LEN:-2048}"       # NER texts short (train: 1024 in + 128 out)
-GPU_MEM_UTIL="${GPU_MEM_UTIL:-0.90}"
+GPU_MEM_UTIL="${GPU_MEM_UTIL:-0.30}"         # 1.5B model needs ~6GB; 0.90 over-asks (OOM on shared GPU). Lower to 0.15 if GPU heavily shared.
 CHAT_TEMPLATE="${CHAT_TEMPLATE:-${ADAPTER_DIR}/chat_template.jinja}"
 
 # Force direct localhost connections (HPC proxies break loopback).
