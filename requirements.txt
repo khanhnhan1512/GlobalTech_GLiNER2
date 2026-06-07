@@ -4,6 +4,9 @@
 #
 # STEP 1 — Install PyTorch with the correct CUDA index for your GPU:
 #
+#   CUDA 12.8 (H100/Hopper, L40/Ada — recommended for newer toolkits):
+#     pip install torch --index-url https://download.pytorch.org/whl/cu128
+#
 #   CUDA 12.1 (RTX 30/40xx, A100, H100):
 #     pip install torch --index-url https://download.pytorch.org/whl/cu121
 #
@@ -48,6 +51,16 @@ pydantic>=2.0.0
 # -------------------------------------------------------
 openai>=1.0.0
 python-dotenv>=1.0.0
+
+# -------------------------------------------------------
+# API serving  (scripts/ner_proxy.py + api_server.py)
+#   ner_proxy.py: FastAPI sentence-split proxy in front of vLLM.
+#   vLLM itself is hosted separately (own script/env) — NOT pinned here
+#   to avoid clashing torch/transformers pins with the training stack.
+# -------------------------------------------------------
+fastapi>=0.110.0
+uvicorn>=0.29.0
+httpx>=0.27.0
 
 # -------------------------------------------------------
 # Qwen fine-tuned NER  (Approach C — QLoRA SFT)

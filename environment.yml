@@ -16,8 +16,9 @@ dependencies:
         # -------------------------------------------------------
         # ML framework
         # PyTorch must be installed with the CUDA-specific index:
-        #   CUDA 12.1: pip install torch --index-url https://download.pytorch.org/whl/cu121
-        #   CUDA 11.8: pip install torch --index-url https://download.pytorch.org/whl/cu118
+        #   CUDA 12.8 (H100/L40): pip install torch --index-url https://download.pytorch.org/whl/cu128
+        #   CUDA 12.1:            pip install torch --index-url https://download.pytorch.org/whl/cu121
+        #   CUDA 11.8:            pip install torch --index-url https://download.pytorch.org/whl/cu118
         # -------------------------------------------------------
         - torch
         - transformers>=4.40.0
@@ -41,6 +42,14 @@ dependencies:
         # -------------------------------------------------------
         - openai>=1.0.0
         - python-dotenv>=1.0.0
+
+        # -------------------------------------------------------
+        # API serving  (scripts/ner_proxy.py + api_server.py)
+        # vLLM hosted separately (own script/env) — not pinned here.
+        # -------------------------------------------------------
+        - fastapi>=0.110.0
+        - uvicorn>=0.29.0
+        - httpx>=0.27.0
 
         # -------------------------------------------------------
         # Qwen fine-tuned NER  (Approach C — QLoRA SFT)
