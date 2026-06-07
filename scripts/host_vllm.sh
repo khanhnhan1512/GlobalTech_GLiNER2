@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# ============================================================================
+# Host the open_1k_v1 NER model with vLLM (OpenAI-compatible server).
+#
+# Serves the fine-tuned Qwen2.5-1.5B-Instruct + LoRA adapter from run_id
+# open_1k_v1 so that scripts/ner_proxy.py (or any OpenAI client) can call it.
+#
+# WHY each flag matters (this is where "all-zeros" output comes from if wrong):
+#   --enable-lora + --lora-modules : without these vLLM serves the BARE base
+#       model, which was never trained for NER -> empty / garbage output.
+#   --tokenizer <adapter> + --chat-template : qwen_ner.py loads the tokenizer
+#       AND chat template from the adapter dir (src/qwen_ner.py:142-144). vLLM
+#       must use the SAME template, or the prompt the model sees differs from
+#       training -> degraded / empty output.
+#   --max-lora-rank 16 : adapter was trained with r=16 (adapter_config.json).
+#
+# Pairing:  this server (port 8001)  <--  scripts/ner_proxy.py (port 8002)
+# The proxy's default upstream is http://127.0.0.1:8001, so keep PORT=8001
+# unless you also set NER_PROXY_UPSTREAM when launching the proxy.
+#
+# Usage:
+#   bash scripts/host_vllm.sh
+#   PORT=8001 GPU_MEM_UTIL=0.90 bash scripts/host_vllm.sh
+#
+# Client must request the model by the LoRA name (default: open_1k_v1).
+# ============================================================================
+set -euo pipefail
+
+# --- Resolve repo root (this script lives in <repo>/scripts) ----------------
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+# --- Config (override via env vars) -----------------------------------------
+RUN_ID="${RUN_ID:-open_1k_v1}"
+BASE_MODEL="${BASE_MODEL:-Qwen/Qwen2.5-1.5B-Instruct}"
+ADAPTER_DIR="${ADAPTER_DIR:-${REPO_ROOT}/output/runs/${RUN_ID}/qwen_adapter/best}"
+LORA_NAME="${LORA_NAME:-${RUN_ID}}"          # client uses this as `model`
+MAX_LORA_RANK="${MAX_LORA_RANK:-16}"         # adapter r=16
+HOST="${HOST:-0.0.0.0}"
+PORT="${PORT:-8001}"                         # matches ner_proxy default upstream
+DTYPE="${DTYPE:-bfloat16}"                   # H100/L40 native bf16
+MAX_MODEL_LEN="${MAX_MODEL_LEN:-2048}"       # NER texts short (train: 1024 in + 128 out)
+GPU_MEM_UTIL="${GPU_MEM_UTIL:-0.90}"
+CHAT_TEMPLATE="${CHAT_TEMPLATE:-${ADAPTER_DIR}/chat_template.jinja}"
+
+# Force direct localhost connections (HPC proxies break loopback).
+export no_proxy="localhost,127.0.0.1,0.0.0.0"
+export NO_PROXY="localhost,127.0.0.1,0.0.0.0"
+
+# --- Pre-flight checks ------------------------------------------------------
+echo "============================================================"
+echo " vLLM host  —  run_id=${RUN_ID}"
+echo "------------------------------------------------------------"
+echo " base model     : ${BASE_MODEL}"
+echo " adapter (LoRA) : ${ADAPTER_DIR}"
+echo " lora name      : ${LORA_NAME}   (clients call model=${LORA_NAME})"
+echo " serving on     : http://${HOST}:${PORT}/v1"
+echo " dtype          : ${DTYPE}"
+echo " max_model_len  : ${MAX_MODEL_LEN}"
+echo " chat template  : ${CHAT_TEMPLATE}"
+echo "============================================================"
+
+if [[ ! -f "${ADAPTER_DIR}/adapter_model.safetensors" ]]; then
+  echo "[ERROR] Adapter not found at: ${ADAPTER_DIR}" >&2
+  echo "        Expected adapter_model.safetensors there. Check RUN_ID / path." >&2
+  exit 1
+fi
+if ! command -v vllm >/dev/null 2>&1; then
+  echo "[ERROR] 'vllm' not found on PATH. Install it in this env first:" >&2
+  echo "        pip install vllm" >&2
+  exit 1
+fi
+
+CHAT_TEMPLATE_ARG=()
+if [[ -f "${CHAT_TEMPLATE}" ]]; then
+  CHAT_TEMPLATE_ARG=(--chat-template "${CHAT_TEMPLATE}")
+else
+  echo "[WARN] chat_template.jinja not found; falling back to base model template."
+fi
+
+# --- Launch -----------------------------------------------------------------
+# Tokenizer is taken from the adapter dir so the chat template + special tokens
+# match exactly what training/eval used (src/qwen_ner.py).
+exec vllm serve "${BASE_MODEL}" \
+  --tokenizer "${ADAPTER_DIR}" \
+  --enable-lora \
+  --lora-modules "${LORA_NAME}=${ADAPTER_DIR}" \
+  --max-lora-rank "${MAX_LORA_RANK}" \
+  --max-loras 1 \
+  --dtype "${DTYPE}" \
+  --max-model-len "${MAX_MODEL_LEN}" \
+  --gpu-memory-utilization "${GPU_MEM_UTIL}" \
+  --host "${HOST}" \
+  --port "${PORT}" \
+  "${CHAT_TEMPLATE_ARG[@]}"
