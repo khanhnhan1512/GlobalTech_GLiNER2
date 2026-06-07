@@ -54,6 +54,12 @@ export NO_PROXY="localhost,127.0.0.1,0.0.0.0"
 # VLLM_USE_FLASHINFER_SAMPLER=1 if you install the toolkit / load a cuda module.
 export VLLM_USE_FLASHINFER_SAMPLER="${VLLM_USE_FLASHINFER_SAMPLER:-0}"
 
+# Disable DeepGEMM for the same reason: it JIT-compiles FP8 GEMM kernels (needs
+# nvcc) during warmup and crashes here with "DeepGEMM backend is not available".
+# DeepGEMM only matters for FP8 models — this model is bf16, so it's pure
+# overhead we can drop. Override with VLLM_USE_DEEP_GEMM=1 if you add a toolkit.
+export VLLM_USE_DEEP_GEMM="${VLLM_USE_DEEP_GEMM:-0}"
+
 # --- Pre-flight checks ------------------------------------------------------
 echo "============================================================"
 echo " vLLM host  —  run_id=${RUN_ID}"
