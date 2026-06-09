@@ -472,6 +472,56 @@ class PipelineConfig:
     CLI: --qwen-eval-max-samples 2000
     """
 
+    qwen_train_num_candidate_labels: int = 0
+    """Mod 1 — number of candidate labels placed in each TRAIN prompt
+    (= oracle positives + hard negatives), chosen to MATCH the top-K the
+    retriever returns at inference time so the two prompt distributions align.
+
+    0 (default) = fall back to ``label_store_top_k`` (the inference top-K), so
+    train and inference match automatically without extra flags.
+
+    Hard negatives are mined from the SAME retriever used at inference (the BERT
+    classifier when label_strategy='bert'; the FAISS store otherwise). When no
+    per-text retriever is available the code falls back to RANDOM distractors
+    and logs a warning (distribution will NOT match inference in that case).
+    See qwen_train._build_candidate_labels for the exact construction.
+    CLI: --qwen-train-num-candidate-labels 20
+    """
+
+    qwen_train_hard_negatives: bool = True
+    """Mod 1 ablation switch. True (default) = mine hard negatives from the
+    inference retriever. False = use RANDOM distractors at the SAME candidate
+    count (qwen_train_num_candidate_labels), isolating the *hard-vs-random*
+    effect at equal prompt length. CLI: --qwen-no-hard-negatives
+    """
+
+    qwen_use_label_descriptions: bool = True
+    """Mod 2 — inject label descriptions into the Qwen prompt (train AND
+    inference, byte-for-byte identical via src/qwen_prompt.build_user_message).
+
+    True (default): user message lists ``- LABEL: <description>`` per line.
+    False: names-only (``Entity types: A, B, C``).
+
+    Descriptions are loaded from ``labels_csv_path`` (column: label, description)
+    and persisted to run_dir at train time so every inference path reproduces
+    the exact format the model was trained with. Labels with no description fall
+    back to the bare name. Requires labels_csv_path; if empty the code logs a
+    warning and falls back to names-only. CLI: --qwen-no-label-descriptions
+    """
+
+    qwen_constrained_decoding: bool = False
+    """Mod 3 — constrain generation so output is always a valid JSON array and
+    every ``label`` is one of the example's candidate labels (enum). Default
+    False (opt-in / ablate).
+
+    - vLLM serving path (ner_gateway): sent as ``guided_json`` per request.
+    - HF eval path (qwen_ner): per-example logits processor via lm-format-enforcer
+      (falls back to unconstrained with a warning if the lib is absent; runs
+      effectively batch=1 when on, so it is slower — use for ablation).
+    Only the JSON structure + label enum are constrained; the text span is free.
+    CLI: --qwen-constrained-decoding
+    """
+
     # --- LLM NER (Approach B) ---
     llm_enabled: bool = False
     """Enable LLM-based NER evaluation (Phase 1b)."""

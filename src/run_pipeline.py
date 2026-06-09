@@ -725,6 +725,46 @@ def parse_args() -> argparse.Namespace:
             "Subsample is random (seeded by random_seed)."
         ),
     )
+    parser.add_argument(
+        "--qwen-train-num-candidate-labels",
+        type=int,
+        default=None,
+        metavar="K",
+        help=(
+            "Mod 1: number of candidate labels per TRAIN prompt (oracle positives "
+            "+ hard negatives), matching the inference top-K so train/inference "
+            "label distributions align. Omitted/0 = use --label-store-top-k. "
+            "Hard negatives are mined from the same retriever used at inference "
+            "(BERT for --label-strategy bert)."
+        ),
+    )
+    parser.add_argument(
+        "--qwen-no-hard-negatives",
+        action="store_true",
+        help=(
+            "Mod 1 ablation: disable hard-negative mining and use RANDOM distractors "
+            "at the same candidate count instead. Use to measure the hard-vs-random "
+            "effect at equal prompt length."
+        ),
+    )
+    parser.add_argument(
+        "--qwen-no-label-descriptions",
+        action="store_true",
+        help=(
+            "Mod 2 ablation: disable label descriptions in the Qwen prompt (names "
+            "only). Default is descriptions ON (needs --labels-csv). Train and "
+            "inference must use the SAME setting — persisted to run_dir at train time."
+        ),
+    )
+    parser.add_argument(
+        "--qwen-constrained-decoding",
+        action="store_true",
+        help=(
+            "Mod 3: constrain Qwen generation to valid JSON with label values from "
+            "the candidate-label enum. Default off. vLLM uses guided_json; the HF "
+            "eval path uses lm-format-enforcer (slower, effectively batch=1)."
+        ),
+    )
 
     # --- Label vector store (open-label retrieval) ---
     parser.add_argument(
@@ -890,6 +930,18 @@ def main() -> None:
     if args.qwen_eval_max_samples is not None:
         cfg.qwen_eval_max_samples = args.qwen_eval_max_samples
         logger.info("--qwen-eval-max-samples: %d", cfg.qwen_eval_max_samples)
+    if getattr(args, "qwen_train_num_candidate_labels", None) is not None:
+        cfg.qwen_train_num_candidate_labels = args.qwen_train_num_candidate_labels
+        logger.info("--qwen-train-num-candidate-labels: %d", cfg.qwen_train_num_candidate_labels)
+    if getattr(args, "qwen_no_hard_negatives", False):
+        cfg.qwen_train_hard_negatives = False
+        logger.info("--qwen-no-hard-negatives: hard-negative mining DISABLED (random distractors)")
+    if getattr(args, "qwen_no_label_descriptions", False):
+        cfg.qwen_use_label_descriptions = False
+        logger.info("--qwen-no-label-descriptions: label descriptions DISABLED (names only)")
+    if getattr(args, "qwen_constrained_decoding", False):
+        cfg.qwen_constrained_decoding = True
+        logger.info("--qwen-constrained-decoding: constrained decoding ENABLED")
     if getattr(args, "bert_continue_from", None):
         bcf = args.bert_continue_from
         # Accept bare run_id (e.g. "open_1k_v1") or full path

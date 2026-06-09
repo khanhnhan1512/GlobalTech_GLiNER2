@@ -75,21 +75,52 @@ def split_vi_sentences(text: str) -> List[str]:
 # ---------------------------------------------------------------------------
 # NER request detection
 # ---------------------------------------------------------------------------
-# Format expected (match training):  "Entity types: A, B, C\n\nText: <text>"
+# Two prompt formats are accepted (both produced by src/qwen_prompt.build_user_message):
+#   names-only  :  "Entity types: A, B, C\n\nText: <text>"
+#   Mod 2 (desc):  "Entity types:\n- A: <desc>\n- B: <desc>\n\nText: <text>"
+# We capture the ENTIRE "Entity types ... " block verbatim so per-sentence requests
+# can re-inject it untouched (descriptions and all), only swapping the Text part.
 _NER_PATTERN = re.compile(
-    r"^\s*Entity types:\s*(?P<types>[^\n]+)\n\s*\n\s*Text:\s*(?P<text>.+)\s*$",
+    r"^\s*(?P<block>Entity types:.*?)\n\s*\n\s*Text:\s*(?P<text>.+?)\s*$",
     re.DOTALL,
 )
+# Strip the "Entity types:" label off the front of a captured block.
+_BLOCK_PREFIX = re.compile(r"^\s*Entity types:\s*", re.DOTALL)
 
 
 def _extract_ner_payload(user_content: str) -> Optional[Tuple[str, str]]:
-    """Return (types_str, text) nếu user message match NER format, else None."""
+    """Return (types_block, text) if the user message matches an NER prompt, else None.
+
+    ``types_block`` is the verbatim "Entity types: ..." block (single-line names OR
+    the multi-line "- LABEL: desc" form) — reused as-is when rebuilding per-sentence
+    sub-requests so the prompt the model sees never drifts.
+    """
     if not isinstance(user_content, str):
         return None
     m = _NER_PATTERN.match(user_content)
     if not m:
         return None
-    return m.group("types").strip(), m.group("text").strip()
+    return m.group("block").rstrip(), m.group("text").strip()
+
+
+def _labels_from_block(block: str) -> set:
+    """Extract the SET of label names (uppercased) from an Entity-types block,
+    handling both the comma-separated and the "- LABEL: desc" formats."""
+    body = _BLOCK_PREFIX.sub("", block, count=1).strip()
+    if not body:
+        return set()
+    if body.lstrip().startswith("-"):  # Mod 2 descriptioned format
+        labels = set()
+        for line in body.splitlines():
+            line = line.strip()
+            if not line.startswith("-"):
+                continue
+            item = line[1:].strip()          # drop leading "-"
+            lab = item.split(":", 1)[0].strip()  # label is everything before the ": desc"
+            if lab:
+                labels.add(lab.upper())
+        return labels
+    return {t.strip().upper() for t in body.split(",") if t.strip()}
 
 
 def _find_user_message(messages: List[Dict[str, Any]]) -> Optional[int]:
@@ -170,18 +201,20 @@ async def _call_upstream_one(
 def _build_split_bodies(
     original: Dict[str, Any],
     user_idx: int,
-    types_str: str,
+    types_block: str,
     sentences: List[str],
 ) -> List[Dict[str, Any]]:
     """Clone request body N times, replace user message's `Text: ...` per sentence.
 
-    Preserve everything else: system prompt, model, temperature, top_p, etc.
+    The captured ``types_block`` (verbatim "Entity types: ..." — including any Mod 2
+    descriptions) is re-injected unchanged; only the Text part swaps per sentence.
+    Everything else is preserved: system prompt, model, temperature, guided_json, etc.
     """
     bodies = []
     for sent in sentences:
         clone = json.loads(json.dumps(original))  # deep copy (avoids alias)
         clone["messages"][user_idx]["content"] = (
-            f"Entity types: {types_str}\n\nText: {sent}"
+            f"{types_block}\n\nText: {sent}"
         )
         # Always disable streaming for sub-requests — we merge before responding.
         clone["stream"] = False
@@ -302,7 +335,7 @@ async def chat_completions(request: Request) -> Response:
         logger.info("Pass-through: user message không match NER pattern")
         return await _pure_proxy(request, json_body=body)
 
-    types_str, text = ner_payload
+    types_block, text = ner_payload
     sentences = split_vi_sentences(text)
     if len(sentences) <= 1:
         logger.info("Pass-through: text đã là 1 sentence (no benefit splitting)")
@@ -315,7 +348,7 @@ async def chat_completions(request: Request) -> Response:
     )
     for _i, _s in enumerate(sentences):
         logger.info("  sent[%d] (%d chars): %s", _i, len(_s), _s[:160])
-    sub_bodies = _build_split_bodies(body, user_idx, types_str, sentences)
+    sub_bodies = _build_split_bodies(body, user_idx, types_block, sentences)
     sem = asyncio.Semaphore(MAX_WORKERS)
     # trust_env=False: ignore HTTP_PROXY/HTTPS_PROXY/no_proxy env vars. Corporate
     # HPC proxies often route 127.0.0.1 through themselves and hang — disabling
@@ -365,7 +398,7 @@ async def chat_completions(request: Request) -> Response:
 
     allowed = None
     if FILTER_LABELS:
-        allowed = {t.strip().upper() for t in types_str.split(",") if t.strip()}
+        allowed = _labels_from_block(types_block)
     merged = _merge_responses(
         ok_responses,
         model_name=body.get("model", "ner_qwen"),

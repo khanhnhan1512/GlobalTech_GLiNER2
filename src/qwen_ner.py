@@ -22,22 +22,19 @@ from typing import Any, Dict, List, Optional
 
 from ner_backend import NERBackend
 
+# Prompt format is shared with training + serving — single source of truth.
+from qwen_prompt import (
+    SYSTEM_PROMPT as _SYSTEM_PROMPT,
+    build_user_message,
+    build_entity_label_schema,
+)
+
 logger = logging.getLogger(__name__)
 
 # Regex fallback: matches {"text": "...", "label": "..."}
 _ENTITY_RE = re.compile(
     r'\{\s*"text"\s*:\s*"([^"]+)"\s*,\s*"label"\s*:\s*"([^"]+)"\s*\}',
     re.DOTALL,
-)
-
-_SYSTEM_PROMPT = (
-    "You are a Vietnamese named entity recognition (NER) assistant. "
-    "Given a text, extract all named entities and return them as a JSON array. "
-    "Each element must be an object with exactly two keys: "
-    "\"text\" (the entity mention as it appears in the text) and "
-    "\"label\" (the entity type in uppercase). "
-    "If no entities are found, return an empty array []. "
-    "Output ONLY valid JSON. Do not include any explanation."
 )
 
 
@@ -107,6 +104,9 @@ class QwenNERBackend(NERBackend):
         device_map: str = "auto",
         label_store: Optional[Any] = None,
         label_store_top_k: int = 20,
+        descriptions: Optional[Dict[str, str]] = None,
+        use_descriptions: bool = False,
+        constrained_decoding: bool = False,
     ) -> None:
         self._model_name = model_name
         self._adapter_dir = adapter_dir
@@ -115,11 +115,23 @@ class QwenNERBackend(NERBackend):
         self._device_map = device_map
         self._label_store = label_store
         self._label_store_top_k = label_store_top_k
+        # Mod 2 — label descriptions in the prompt (must match training).
+        self._descriptions = descriptions or {}
+        self._use_descriptions = use_descriptions
+        # Descriptioned prompts are much longer (~20 defs); a 1024 input cap would
+        # truncate the Text. Give the input more room when descriptions are on.
+        self._max_input_len = 2048 if use_descriptions else 1024
+        # Mod 3 — constrained decoding (per-example label enum). Lazily probed.
+        self._constrained = constrained_decoding
+        self._constrained_ready: Optional[bool] = None  # None=unprobed, True/False after
 
         self._model: Any = None
         self._tokenizer: Any = None
         self._embedder: Any = None  # lazy-loaded SentenceTransformer for retrieval
         self._loaded = False
+        # Diagnostics: parse-fail rate (raw output was non-empty but not valid JSON).
+        self._parse_fail = 0
+        self._nonempty_out = 0
 
     def _ensure_loaded(self) -> None:
         if self._loaded:
@@ -288,6 +300,46 @@ class QwenNERBackend(NERBackend):
     # the model's context window, so we cap at 50.
     _MAX_PROMPT_LABELS: int = 50
 
+    def _labels_for(
+        self,
+        idx: int,
+        entity_types: List[str],
+        per_example_labels: Optional[List[List[str]]],
+    ) -> List[str]:
+        """Per-text candidate label LIST — used for both the prompt and (in
+        constrained mode) the JSON-schema enum.
+          - Open-label mode (label_store set): the retrieved labels for this text.
+          - Closed-label / fallback: the global list, capped to avoid overflow.
+        """
+        if per_example_labels is not None:
+            return list(per_example_labels[idx])
+        return (
+            list(entity_types) if len(entity_types) <= self._MAX_PROMPT_LABELS
+            else list(entity_types[: self._MAX_PROMPT_LABELS])
+        )
+
+    def _make_prompt(self, text: str, labels: List[str]) -> str:
+        """Apply the chat template to the shared NER user message (Mod 2 aware)."""
+        messages = [
+            {"role": "system", "content": _SYSTEM_PROMPT},
+            {"role": "user", "content": build_user_message(
+                text, labels, self._descriptions, self._use_descriptions)},
+        ]
+        return self._tokenizer.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True,
+        )
+
+    def _parse_counted(self, response: str) -> List[Dict[str, str]]:
+        """Parse one response, tracking the parse-fail rate (non-empty output that
+        yields no entities via JSON or regex). Lets us report Mod 3's before/after."""
+        items = _parse_response(response)
+        stripped = (response or "").strip()
+        if stripped and stripped != "[]":
+            self._nonempty_out += 1
+            if not items:
+                self._parse_fail += 1
+        return items
+
     def _run_batch(
         self,
         texts: List[str],
@@ -296,42 +348,30 @@ class QwenNERBackend(NERBackend):
     ) -> List[Dict]:
         import torch
 
-        # Resolve per-text label string:
-        # - Open-label mode (label_store set): use retrieved labels per text
-        # - Closed-label / fallback: use global list, capped to avoid overflow
-        def _label_str(idx: int) -> str:
-            if per_example_labels is not None:
-                return ", ".join(per_example_labels[idx])
-            labels = (
-                entity_types if len(entity_types) <= self._MAX_PROMPT_LABELS
-                else entity_types[: self._MAX_PROMPT_LABELS]
-            )
-            return ", ".join(labels)
-
-        # Build prompts for the batch
-        prompts = []
-        for idx, text in enumerate(texts):
-            types_str = _label_str(idx)
-            messages = [
-                {"role": "system", "content": _SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": f"Entity types: {types_str}\n\nText: {text}",
-                },
+        # --- Mod 3: constrained decoding. Each example has its OWN label enum, so
+        # we generate per example (effectively batch=1) — slower, but guarantees
+        # valid JSON + in-enum labels. Only engages if lm-format-enforcer loads.
+        if self._constrained and self._constrained_backend_ready():
+            return [
+                self._generate_constrained(
+                    self._make_prompt(t, self._labels_for(i, entity_types, per_example_labels)),
+                    self._labels_for(i, entity_types, per_example_labels),
+                )
+                for i, t in enumerate(texts)
             ]
-            prompt = self._tokenizer.apply_chat_template(
-                messages,
-                tokenize=False,
-                add_generation_prompt=True,
-            )
-            prompts.append(prompt)
+
+        # --- Default: batched greedy generation ---
+        prompts = [
+            self._make_prompt(t, self._labels_for(i, entity_types, per_example_labels))
+            for i, t in enumerate(texts)
+        ]
 
         inputs = self._tokenizer(
             prompts,
             return_tensors="pt",
             padding=True,
             truncation=True,
-            max_length=1024,
+            max_length=self._max_input_len,
         )
 
         device = next(self._model.parameters()).device
@@ -361,13 +401,86 @@ class QwenNERBackend(NERBackend):
 
         results = []
         for response in decoded:
-            items = _parse_response(response)
+            items = self._parse_counted(response)
             grouped = _group_by_label(items)
             results.append({"entities": grouped})
 
         return results
 
+    # -----------------------------------------------------------------------
+    # Mod 3 — constrained decoding helpers (HF generate path)
+    # -----------------------------------------------------------------------
+    def _constrained_backend_ready(self) -> bool:
+        """Probe lm-format-enforcer once. Returns False (and logs) if unavailable
+        so we degrade gracefully to unconstrained generation."""
+        if self._constrained_ready is not None:
+            return self._constrained_ready
+        try:
+            import lmformatenforcer  # noqa: F401
+            from lmformatenforcer.integrations.transformers import (  # noqa: F401
+                build_transformers_prefix_allowed_tokens_fn,
+            )
+            self._constrained_ready = True
+            logger.info(
+                "Mod3: constrained decoding ON (lm-format-enforcer). Generation runs "
+                "per-example (batch=1) — slower but guarantees valid JSON + in-enum labels."
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._constrained_ready = False
+            logger.warning(
+                "Mod3: constrained decoding requested but lm-format-enforcer is "
+                "unavailable (%s) — falling back to UNCONSTRAINED. "
+                "Install: pip install lm-format-enforcer",
+                exc,
+            )
+        return self._constrained_ready
+
+    def _generate_constrained(self, prompt: str, labels: List[str]) -> Dict:
+        """Generate one example constrained to the {text, label-enum} JSON schema."""
+        import torch
+        from lmformatenforcer import JsonSchemaParser
+        from lmformatenforcer.integrations.transformers import (
+            build_transformers_prefix_allowed_tokens_fn,
+        )
+
+        schema = build_entity_label_schema(labels)
+        if schema is None:
+            return {"entities": {}}
+
+        parser = JsonSchemaParser(schema)
+        prefix_fn = build_transformers_prefix_allowed_tokens_fn(self._tokenizer, parser)
+
+        inputs = self._tokenizer(prompt, return_tensors="pt", truncation=True, max_length=self._max_input_len)
+        device = next(self._model.parameters()).device
+        input_ids = inputs["input_ids"].to(device)
+        attention_mask = inputs["attention_mask"].to(device)
+        input_len = input_ids.shape[1]
+        eos_id = self._model.generation_config.eos_token_id or self._tokenizer.eos_token_id
+
+        with torch.no_grad():
+            out = self._model.generate(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                max_new_tokens=self._max_new_tokens,
+                do_sample=False,
+                use_cache=True,
+                pad_token_id=self._tokenizer.pad_token_id,
+                eos_token_id=eos_id,
+                prefix_allowed_tokens_fn=prefix_fn,
+            )
+        resp = self._tokenizer.batch_decode(out[:, input_len:], skip_special_tokens=True)[0]
+        return {"entities": _group_by_label(self._parse_counted(resp))}
+
     def close(self) -> None:
+        # Report parse-fail rate so Mod 3's before/after can be compared.
+        if self._nonempty_out:
+            rate = self._parse_fail / self._nonempty_out * 100
+            logger.info(
+                "QwenNER parse-fail rate: %d/%d non-empty outputs failed to parse (%.2f%%)  "
+                "[constrained=%s, descriptions=%s]",
+                self._parse_fail, self._nonempty_out, rate,
+                self._constrained, self._use_descriptions,
+            )
         if self._model is not None:
             import torch
             del self._model

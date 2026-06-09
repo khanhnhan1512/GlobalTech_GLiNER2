@@ -239,6 +239,31 @@ def load_qwen_backend(cfg: "PipelineConfig") -> "QwenNERBackend":
             cfg.label_strategy,
         )
 
+    # Mod 2 — reproduce the EXACT prompt format the model was trained with. The
+    # prompt contract (descriptions map + on/off flag) was persisted to run_dir at
+    # train time; it OVERRIDES the live cfg flag so a flag mismatch can't silently
+    # move inference off-distribution.
+    from qwen_prompt import (
+        load_prompt_config,
+        load_label_descriptions,
+        load_label_descriptions_csv,
+    )
+    pcfg = load_prompt_config(cfg.run_dir)
+    use_descriptions = bool(pcfg.get("use_label_descriptions", cfg.qwen_use_label_descriptions))
+    descriptions = load_label_descriptions(cfg.run_dir)
+    src = "run_dir"
+    if use_descriptions and not descriptions and cfg.labels_csv_path and os.path.exists(cfg.labels_csv_path):
+        descriptions = load_label_descriptions_csv(cfg.labels_csv_path)
+        src = "labels_csv"
+    if use_descriptions:
+        logger.info(
+            "Mod2: inference uses label descriptions (%d loaded from %s).",
+            len(descriptions), src,
+        )
+    constrained = bool(getattr(cfg, "qwen_constrained_decoding", False))
+    if constrained:
+        logger.info("Mod3: constrained decoding requested for Qwen eval.")
+
     logger.info("Loading Qwen NER backend: %s (adapter: %s)", cfg.qwen_model, adapter_dir)
     backend = QwenNERBackend(
         model_name=cfg.qwen_model,
@@ -247,6 +272,9 @@ def load_qwen_backend(cfg: "PipelineConfig") -> "QwenNERBackend":
         load_in_4bit=True,
         label_store=label_store,
         label_store_top_k=cfg.label_store_top_k,
+        descriptions=descriptions,
+        use_descriptions=use_descriptions,
+        constrained_decoding=constrained,
     )
     return backend
 

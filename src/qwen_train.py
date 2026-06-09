@@ -39,26 +39,21 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Prompt helpers
+# Prompt helpers — formats live in src/qwen_prompt.py (single source of truth,
+# shared with qwen_ner.py + scripts/ner_gateway.py + scripts/ner_proxy.py).
 # ---------------------------------------------------------------------------
-
-_SYSTEM_PROMPT = (
-    "You are a Vietnamese named entity recognition (NER) assistant. "
-    "Given a text, extract all named entities and return them as a JSON array. "
-    "Each element must be an object with exactly two keys: "
-    "\"text\" (the entity mention as it appears in the text) and "
-    "\"label\" (the entity type in uppercase). "
-    "If no entities are found, return an empty array []. "
-    "Output ONLY valid JSON. Do not include any explanation."
-)
+from qwen_prompt import SYSTEM_PROMPT as _SYSTEM_PROMPT, build_user_message
 
 
-def _build_user_message(text: str, entity_types: List[str]) -> str:
-    types_str = ", ".join(entity_types)
-    return (
-        f"Entity types: {types_str}\n\n"
-        f"Text: {text}"
-    )
+def _build_user_message(
+    text: str,
+    entity_types: List[str],
+    descriptions: Optional[Dict[str, str]] = None,
+    use_descriptions: bool = False,
+) -> str:
+    """Thin wrapper over qwen_prompt.build_user_message (kept for callers/tests
+    that import this name)."""
+    return build_user_message(text, entity_types, descriptions, use_descriptions)
 
 
 def _build_assistant_message(entities: Dict[str, List[str]]) -> str:
@@ -75,11 +70,14 @@ def format_ner_example(
     entities: Dict[str, List[str]],
     entity_types: List[str],
     tokenizer: Any,
+    descriptions: Optional[Dict[str, str]] = None,
+    use_descriptions: bool = False,
 ) -> str:
     """Build a single training example as a formatted chat string."""
     messages = [
         {"role": "system", "content": _SYSTEM_PROMPT},
-        {"role": "user", "content": _build_user_message(text, entity_types)},
+        {"role": "user", "content": build_user_message(
+            text, entity_types, descriptions, use_descriptions)},
         {"role": "assistant", "content": _build_assistant_message(entities)},
     ]
     return tokenizer.apply_chat_template(
@@ -111,38 +109,150 @@ def _collect_all_labels(path: str) -> List[str]:
     return sorted(labels)
 
 
+def _load_label_retriever(cfg: "PipelineConfig") -> Any:
+    """Load the per-text label retriever used at inference, for hard-negative mining.
+
+    Returns a retriever exposing ``.retrieve_batch(texts, top_k)`` and
+    ``.all_labels`` — or None when no per-text retriever applies.
+
+    - label_strategy='bert'  -> BertLabelClassifier on CPU (the production retriever
+      for open_1k_v1). CPU keeps the GPU free for the Qwen model loaded next.
+    - label_strategy='faiss' -> LabelVectorStore (semantic FAISS retrieval).
+    - 'frequency' / anything else -> None. The frequency selector returns the SAME
+      labels for every text, so it cannot supply per-text hard negatives; the
+      dataset loader then falls back to random distractors.
+    """
+    try:
+        if cfg.label_strategy == "bert":
+            from bert_label_classifier import BertLabelClassifier
+            if BertLabelClassifier.exists(cfg.run_dir):
+                logger.info(
+                    "Mod1: loading BERT retriever (CPU) from %s for hard-neg mining.",
+                    cfg.run_dir,
+                )
+                return BertLabelClassifier.load_cpu(cfg.run_dir)
+        elif cfg.label_strategy != "frequency":
+            from label_store import LabelVectorStore
+            if LabelVectorStore.exists(cfg.run_dir):
+                logger.info(
+                    "Mod1: loading FAISS label store from %s for hard-neg mining.",
+                    cfg.run_dir,
+                )
+                return LabelVectorStore.load(cfg.run_dir)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Mod1: could not load retriever for hard-neg mining: %s: %s",
+            type(exc).__name__, exc,
+        )
+    return None
+
+
+# Extra labels to over-fetch from the retriever so that, after removing any that
+# coincide with the positives, enough hard negatives remain to fill the candidate
+# list up to the target size.
+_RETRIEVE_BUFFER = 16
+
+
+def _build_candidate_labels(
+    positives: List[str],
+    retrieved: List[str],
+    neg_pool: List[str],
+    n_candidates: int,
+    rng: "random.Random",
+) -> List[str]:
+    """Build one example's candidate-label list so it matches the INFERENCE distribution.
+
+    Mod 1 — closes the train/inference label-distribution gap. At inference each
+    text gets ``top_k`` labels from the retriever (BERT). Training must mirror that:
+
+      1. **Oracle positives** — every gold label of the example is always included,
+         even if the retriever would have missed it. This guarantees the target
+         JSON is always derivable from the prompt (a coherent SFT target).
+      2. **Hard negatives** — fill the rest from ``retrieved`` (the SAME retriever
+         used at inference), skipping any that are already positives. These are the
+         near-miss labels the model must learn to *reject* — far harder, and far
+         closer to inference, than the old random distractors.
+      3. **Random padding** — only if the retriever returned too few labels, top up
+         from ``neg_pool`` so every prompt reaches the target size.
+      4. **Shuffle** (seeded) so the model can't learn a label's position.
+
+    Total size targets ``n_candidates`` (or ``len(positives)`` if larger), matching
+    the retriever's top-K at inference time.
+    """
+    pos = list(dict.fromkeys(p.upper() for p in positives))  # dedup, preserve order
+    pos_set = set(pos)
+    target = max(n_candidates, len(pos))
+
+    cands = list(pos)
+    seen = set(pos_set)
+    # Hard negatives, preserving the retriever's ranking order. Cap-check BEFORE
+    # appending so we never overshoot `target` (and so a positives-heavy example
+    # whose len already meets target simply keeps its positives, adds nothing).
+    for lab in retrieved:
+        if len(cands) >= target:
+            break
+        L = str(lab).upper()
+        if L in seen:
+            continue
+        cands.append(L)
+        seen.add(L)
+
+    # Pad with random negatives only if retrieval was insufficient.
+    if len(cands) < target and neg_pool:
+        remaining = [l.upper() for l in neg_pool if l.upper() not in seen]
+        rng.shuffle(remaining)
+        for L in remaining:
+            if len(cands) >= target:
+                break
+            cands.append(L)
+            seen.add(L)
+
+    rng.shuffle(cands)
+    return cands
+
+
 def _load_jsonl_as_chat_dataset(
     path: str,
     entity_types: List[str],
     tokenizer: Any,
     max_seq_length: int = 512,
     return_tokenized: bool = False,
+    *,
+    retriever: Any = None,
+    n_candidates: int = 20,
+    seed: int = 42,
+    split_name: str = "train",
+    log_examples: int = 0,
+    descriptions: Optional[Dict[str, str]] = None,
+    use_descriptions: bool = False,
 ) -> "datasets.Dataset":
-    """Load a NER JSONL file and convert to HuggingFace Dataset of chat strings.
+    """Load a NER JSONL file and convert to a HuggingFace Dataset of chat strings.
 
-    For each example, the entity types listed in the prompt are:
-      - all labels present in that example (positive labels)
-      - a random sample of negative labels from the full dataset label pool
-        (so the model learns to ignore types not present in the text)
+    Mod 1 — the entity types listed in each training prompt are built by
+    ``_build_candidate_labels``: all positive labels (oracle) + hard negatives
+    mined from ``retriever`` (the SAME retriever used at inference), padded with
+    random negatives only if needed, then shuffled. This makes the train prompt
+    distribution match inference (same count ``n_candidates``, same hard, near-miss
+    distractors) instead of the old "positives + 3 random distractors".
 
-    This makes the model robust to any label set at inference time,
-    regardless of whether those labels were seen during training.
+    When ``retriever`` is None the hard-negative source is unavailable and the
+    function falls back to purely random distractors (a warning is logged by the
+    caller) — kept so the pipeline still runs without a retriever.
     """
     import datasets as hf_datasets
 
-    # Build full label pool from the file for negative sampling
-    all_labels = _collect_all_labels(path)
-    # Fall back to entity_types if file scan yields nothing
-    if not all_labels:
-        all_labels = list(entity_types)
+    # Global negative pool — prefer the retriever's full label universe (matches
+    # the inference label space); fall back to labels scanned from this file.
+    neg_pool: List[str] = []
+    if retriever is not None and getattr(retriever, "all_labels", None):
+        neg_pool = list(retriever.all_labels)
+    if not neg_pool:
+        neg_pool = _collect_all_labels(path)
+    if not neg_pool:
+        neg_pool = list(entity_types)
 
-    # Number of negative (distractor) labels to add per example.
-    # Cap at 3 to keep prompt length short (avg ~474 tok with 10; ~350 tok with 3).
-    # For large label pools (>1000 labels) use 3 distractors — sufficient for training
-    # the model to ignore irrelevant types without inflating seq_len.
-    n_distractors = 3 if len(all_labels) > 100 else max(2, min(5, len(all_labels) // 3))
-
-    records = []
+    # Pass 1 — read all records so retrieval can be done in one batched call.
+    raw_records: List[tuple] = []
     with open(path, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
@@ -157,30 +267,66 @@ def _load_jsonl_as_chat_dataset(
             entities = rec.get("entities") or rec.get("output", {}).get("entities", {})
             if not text:
                 continue
+            raw_records.append((text, entities))
 
-            # Per-example label list: positive labels + random distractors
-            positive_labels = sorted({k.upper() for k in entities.keys()} if isinstance(entities, dict) else [])
-            positive_set = set(positive_labels)
-            negatives_pool = [l for l in all_labels if l not in positive_set]
-            distractors = random.sample(negatives_pool, min(n_distractors, len(negatives_pool)))
-            per_example_types = sorted(set(positive_labels + distractors))
+    # Batch-retrieve hard-negative candidates from the SAME retriever used at
+    # inference. One call over all texts is far cheaper than per-example calls.
+    texts = [t for t, _ in raw_records]
+    if retriever is not None and texts:
+        top_k = min(n_candidates + _RETRIEVE_BUFFER, len(neg_pool))
+        logger.info(
+            "Mod1[%s]: mining hard negatives for %d texts via %s (top_k=%d) ...",
+            split_name, len(texts), type(retriever).__name__, top_k,
+        )
+        retrieved_all = retriever.retrieve_batch(texts, top_k=top_k)
+    else:
+        retrieved_all = [[] for _ in texts]
 
-            # Fallback: if no labels at all, use the global list
-            if not per_example_types:
-                per_example_types = list(entity_types)
+    rng = random.Random(seed)
+    records = []
+    cand_count_sum = 0
+    for i, (text, entities) in enumerate(raw_records):
+        positive_labels = (
+            sorted({k.upper() for k in entities.keys()})
+            if isinstance(entities, dict) else []
+        )
+        per_example_types = _build_candidate_labels(
+            positive_labels, retrieved_all[i], neg_pool, n_candidates, rng,
+        )
+        # Fallback: if no labels at all, use the global list
+        if not per_example_types:
+            per_example_types = list(entity_types)
+        cand_count_sum += len(per_example_types)
 
-            formatted = format_ner_example(text, entities, per_example_types, tokenizer)
-            tokens = tokenizer(formatted, truncation=True, max_length=max_seq_length)
-            if return_tokenized:
-                records.append({
-                    "input_ids": tokens["input_ids"],
-                    "attention_mask": tokens["attention_mask"],
-                })
-            else:
-                formatted = tokenizer.decode(tokens["input_ids"], skip_special_tokens=False)
-                records.append({"text": formatted})
+        formatted = format_ner_example(
+            text, entities, per_example_types, tokenizer,
+            descriptions=descriptions, use_descriptions=use_descriptions,
+        )
+        tokens = tokenizer(formatted, truncation=True, max_length=max_seq_length)
+        if return_tokenized:
+            records.append({
+                "input_ids": tokens["input_ids"],
+                "attention_mask": tokens["attention_mask"],
+            })
+        else:
+            formatted = tokenizer.decode(tokens["input_ids"], skip_special_tokens=False)
+            records.append({"text": formatted})
 
-    logger.info("Loaded %d training examples from %s", len(records), path)
+        if log_examples and i < log_examples:
+            logger.info("──── Mod1 %s sample %d ────", split_name, i)
+            logger.info("  positives (%d): %s", len(positive_labels), positive_labels)
+            logger.info(
+                "  candidates (%d, shuffled): %s",
+                len(per_example_types), per_example_types,
+            )
+            logger.info("  TRAIN user message:\n%s", build_user_message(
+                text, per_example_types, descriptions, use_descriptions))
+
+    avg = cand_count_sum / len(records) if records else 0.0
+    logger.info(
+        "Loaded %d %s examples from %s — avg %.1f candidate labels/example (target=%d)",
+        len(records), split_name, path, avg, n_candidates,
+    )
     return hf_datasets.Dataset.from_list(records)
 
 
@@ -298,14 +444,92 @@ def finetune_qwen(
     # ------------------------------------------------------------------
     # 2. Datasets
     # ------------------------------------------------------------------
+    # Mod 1 — load the SAME retriever used at inference so training prompts get
+    # hard negatives matching the inference label distribution. Loaded once (CPU,
+    # so it never fights the Qwen model for GPU) and shared across train + val.
+    # The GPU is still free here: the Qwen model is loaded only in section 3.
+    n_candidates = cfg.qwen_train_num_candidate_labels or cfg.label_store_top_k
+
+    # Mod 2 — label descriptions. Load the label→description map from the labels
+    # CSV and persist the prompt contract (map + on/off flag) to run_dir so EVERY
+    # inference path (qwen_ner, gateway) reproduces the exact trained format.
+    from qwen_prompt import load_label_descriptions_csv, save_prompt_artifacts
+    use_descriptions = bool(getattr(cfg, "qwen_use_label_descriptions", False))
+    descriptions = None
+    if use_descriptions:
+        if cfg.labels_csv_path and os.path.exists(cfg.labels_csv_path):
+            descriptions = load_label_descriptions_csv(cfg.labels_csv_path)
+            logger.info(
+                "Mod2: label descriptions ON — %d descriptions from %s",
+                len(descriptions), os.path.basename(cfg.labels_csv_path),
+            )
+        else:
+            use_descriptions = False
+            logger.warning(
+                "Mod2: qwen_use_label_descriptions=True but labels_csv_path is unset/"
+                "missing (%s) — falling back to NAMES-ONLY. Pass --labels-csv to enable.",
+                cfg.labels_csv_path or "<empty>",
+            )
+    # Persist the contract even when names-only, so inference matches deterministically.
+    save_prompt_artifacts(cfg.run_dir, descriptions, use_descriptions)
+
+    # Mod 2 prompts are long (~20 definitions). With a small max_seq_length the
+    # Text — or the assistant JSON target — gets truncated, silently corrupting
+    # training. Warn loudly so the user bumps --qwen-seq-len (≥1024 recommended).
+    if use_descriptions and cfg.qwen_max_seq_length < 1024:
+        logger.warning(
+            "Mod2: qwen_max_seq_length=%d is likely TOO SHORT for descriptioned "
+            "prompts (~%d candidate definitions) — the Text/target may be truncated. "
+            "Strongly recommend --qwen-seq-len 1024 (or 1280) for this run.",
+            cfg.qwen_max_seq_length, n_candidates,
+        )
+
+    retriever = _load_label_retriever(cfg) if cfg.qwen_train_hard_negatives else None
+    if not cfg.qwen_train_hard_negatives:
+        logger.info(
+            "Mod1 ablation: hard negatives DISABLED — using random distractors at "
+            "%d candidate labels/prompt.", n_candidates,
+        )
+    if cfg.qwen_train_hard_negatives and retriever is None:
+        logger.warning(
+            "Mod1: no per-text retriever available (label_strategy=%s) — TRAIN prompts "
+            "will use RANDOM distractors, so their distribution will NOT match BERT "
+            "inference. To enable hard negatives, run BERT first (label_strategy='bert') "
+            "so the classifier exists in run_dir: %s",
+            cfg.label_strategy, cfg.run_dir,
+        )
+    elif retriever is not None:
+        logger.info(
+            "Mod1: hard-negative mining ON via %s — %d candidate labels/prompt "
+            "(matches inference top-K).",
+            type(retriever).__name__, n_candidates,
+        )
+
     train_dataset = _load_jsonl_as_chat_dataset(
         train_path, entity_types, tokenizer, cfg.qwen_max_seq_length,
         return_tokenized=not _use_text_field,
+        retriever=retriever, n_candidates=n_candidates,
+        seed=cfg.random_seed, split_name="train", log_examples=3,
+        descriptions=descriptions, use_descriptions=use_descriptions,
     )
     val_dataset = _load_jsonl_as_chat_dataset(
         val_path, entity_types, tokenizer, cfg.qwen_max_seq_length,
         return_tokenized=not _use_text_field,
+        retriever=retriever, n_candidates=n_candidates,
+        seed=cfg.random_seed + 1, split_name="val", log_examples=1,
+        descriptions=descriptions, use_descriptions=use_descriptions,
     )
+
+    # Free the retriever before Qwen training claims memory.
+    if retriever is not None:
+        try:
+            if hasattr(retriever, "unload"):
+                retriever.unload()
+        except Exception:  # noqa: BLE001
+            pass
+        del retriever
+        import gc
+        gc.collect()
 
     # ------------------------------------------------------------------
     # 3. Model with 4-bit quantization

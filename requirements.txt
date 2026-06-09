@@ -81,3 +81,19 @@ datasets>=2.18.0
 # -------------------------------------------------------
 # faiss-gpu                     # GPU FAISS index
 # sentence-transformers>=2.6.0  # embedding model for FAISS store
+
+# -------------------------------------------------------
+# Strict eval + error breakdown  (scripts/eval_entities.py)
+#   Optional: the script reports set-based micro/macro F1 without these; install
+#   to also get nervaluate COR/INC/PAR/MIS/SPU + seqeval strict BIO F1.
+# -------------------------------------------------------
+nervaluate>=0.2.0
+seqeval>=1.2.2
+
+# -------------------------------------------------------
+# Mod 3 — constrained decoding on the HF eval path (qwen_ner.py)
+#   Optional: only needed when running --qwen-constrained-decoding through the
+#   local HF generate path. The vLLM serving path uses guided_json instead and
+#   does NOT need this. Falls back to unconstrained generation if absent.
+# -------------------------------------------------------
+lm-format-enforcer>=0.10.0
