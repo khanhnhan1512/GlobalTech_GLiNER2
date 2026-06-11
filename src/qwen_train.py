@@ -613,6 +613,23 @@ def finetune_qwen(
     model.config.use_cache = False
     model.config.pretraining_tp = 1
 
+    # CRITICAL QLoRA stability step (was MISSING — root cause of the NaN divergence):
+    # prepare_model_for_kbit_training upcasts LayerNorms + the LM head to fp32 and
+    # enables input-grads. Without it, 4-bit + bf16 training can diverge to NaN
+    # (grad_norm=nan from the first steps) — exactly what corrupted the adapter.
+    # It also wires gradient checkpointing, which cuts activation memory so longer
+    # (seq 1536) descriptioned prompts fit.
+    from peft import prepare_model_for_kbit_training
+    try:
+        model = prepare_model_for_kbit_training(
+            model, use_gradient_checkpointing=True,
+            gradient_checkpointing_kwargs={"use_reentrant": False},
+        )
+    except TypeError:
+        # Older peft signatures don't accept gradient_checkpointing_kwargs.
+        model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+    logger.info("Applied prepare_model_for_kbit_training (fp32 norms + grad-checkpointing) for QLoRA stability.")
+
     # ------------------------------------------------------------------
     # 4. LoRA config
     # ------------------------------------------------------------------
@@ -650,9 +667,11 @@ def finetune_qwen(
         greater_is_better=False,
         logging_steps=10,
         report_to="none",
-        gradient_checkpointing=False,
+        gradient_checkpointing=True,
         dataloader_num_workers=0,
     )
+    if "gradient_checkpointing_kwargs" in _sft_params:
+        _sft_kwargs["gradient_checkpointing_kwargs"] = {"use_reentrant": False}
     if _use_text_field:
         _sft_kwargs["dataset_text_field"] = "text"
     if "packing" in _sft_params:
