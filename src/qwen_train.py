@@ -657,6 +657,19 @@ def finetune_qwen(
         _sft_kwargs["dataset_text_field"] = "text"
     if "packing" in _sft_params:
         _sft_kwargs["packing"] = False
+    # CRITICAL: pin the trainer's truncation length to the SAME value used in data
+    # prep. trl re-tokenizes the text field and otherwise truncates at its DEFAULT
+    # (`max_length`=1024 in trl 1.x), which silently overrides --qwen-seq-len and
+    # cuts the assistant target on long Mod-2 prompts -> all-(-100) batch -> NaN
+    # loss -> 100% NaN adapter -> eval all-zero. This was THE root cause.
+    if "max_length" in _sft_params:
+        _sft_kwargs["max_length"] = cfg.qwen_max_seq_length
+    elif "max_seq_length" in _sft_params:
+        _sft_kwargs["max_seq_length"] = cfg.qwen_max_seq_length
+    logger.info(
+        "SFT truncation length pinned to %d (matches data prep; trl default 1024 "
+        "would have cut targets -> NaN).", cfg.qwen_max_seq_length,
+    )
 
     sft_config = SFTConfig(**_sft_kwargs)
 
@@ -677,15 +690,19 @@ def finetune_qwen(
 
     class _NaNAbortCallback(TrainerCallback):
         def on_log(self, args, state, control, logs=None, **kwargs):
-            if logs and "loss" in logs:
-                loss = logs["loss"]
-                if loss is None or (isinstance(loss, float) and (_math.isnan(loss) or _math.isinf(loss))):
-                    logger.error(
-                        "NaN/Inf loss detected at step %s — ABORTING training to avoid "
-                        "saving a corrupted adapter. Lower --qwen-lr (e.g. 1e-4) and retry.",
-                        state.global_step,
-                    )
-                    control.should_training_stop = True
+            if not logs or logs.get("loss") is None:
+                return
+            try:
+                loss = float(logs["loss"])  # handles numpy floats too (isinstance(float) missed them before)
+            except (TypeError, ValueError):
+                return
+            if _math.isnan(loss) or _math.isinf(loss):
+                logger.error(
+                    "NaN/Inf loss at step %s — ABORTING to avoid saving a corrupted "
+                    "adapter. Check --qwen-seq-len covers the prompts; lower --qwen-lr.",
+                    state.global_step,
+                )
+                control.should_training_stop = True
 
     _trainer_params = set(_inspect.signature(SFTTrainer.__init__).parameters)
     _trainer_kwargs: dict = dict(
@@ -712,6 +729,21 @@ def finetune_qwen(
 
     logger.info("Starting SFT training...")
     trainer.train()
+
+    # Guard: never save a NaN/Inf adapter (the all-zero-eval bug). Fail loudly HERE
+    # rather than after a multi-hour eval on a corrupted model.
+    _bad = 0
+    for _name, _p in trainer.model.named_parameters():
+        if _p.requires_grad and not torch.isfinite(_p).all():
+            _bad += 1
+    if _bad:
+        raise RuntimeError(
+            f"Training produced NaN/Inf in {_bad} trainable adapter tensors — the "
+            "adapter is corrupted and would eval all-zero. Root cause is usually a "
+            "truncated-target -> NaN-loss batch: ensure --qwen-seq-len covers the "
+            "prompts AND that the SFT trainer's max_length matches it; consider "
+            "lowering --qwen-lr. NOT saving this adapter."
+        )
 
     # Save best adapter
     logger.info("Saving best adapter to %s", best_adapter_dir)
