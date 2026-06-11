@@ -702,6 +702,16 @@ def parse_args() -> argparse.Namespace:
         help="Override number of Qwen SFT epochs (default: cfg.qwen_epochs=3).",
     )
     parser.add_argument(
+        "--qwen-lr",
+        type=float,
+        default=None,
+        metavar="LR",
+        help=(
+            "Override Qwen SFT learning rate (default 2e-4). Lower to 1e-4 / 5e-5 "
+            "if training diverges to NaN on long runs."
+        ),
+    )
+    parser.add_argument(
         "--qwen-max-samples",
         type=int,
         default=None,
@@ -908,6 +918,9 @@ def main() -> None:
     if args.qwen_epochs is not None:
         cfg.qwen_epochs = args.qwen_epochs
         logger.info("--qwen-epochs: %d", cfg.qwen_epochs)
+    if getattr(args, "qwen_lr", None) is not None:
+        cfg.qwen_lr = args.qwen_lr
+        logger.info("--qwen-lr: %g", cfg.qwen_lr)
     if args.qwen_max_samples is not None:
         cfg.qwen_max_train_samples = args.qwen_max_samples
         logger.info("--qwen-max-samples: %d", cfg.qwen_max_train_samples)

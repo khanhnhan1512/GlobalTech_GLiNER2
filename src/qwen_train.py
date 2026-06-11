@@ -282,9 +282,22 @@ def _load_jsonl_as_chat_dataset(
     else:
         retrieved_all = [[] for _ in texts]
 
+    # Response template the completion-only collator searches for. If it gets
+    # truncated away (target cut by max_seq_length), that example yields NO loss
+    # signal — track it so silent training corruption becomes loud (see Mod 2).
+    _resp_ids = tokenizer.encode("<|im_start|>assistant\n", add_special_tokens=False)
+
+    def _target_survives(ids: List[int]) -> bool:
+        L = len(_resp_ids)
+        for j in range(len(ids) - L, -1, -1):
+            if ids[j:j + L] == _resp_ids:
+                return True
+        return False
+
     rng = random.Random(seed)
     records = []
     cand_count_sum = 0
+    truncated_targets = 0
     for i, (text, entities) in enumerate(raw_records):
         positive_labels = (
             sorted({k.upper() for k in entities.keys()})
@@ -296,13 +309,21 @@ def _load_jsonl_as_chat_dataset(
         # Fallback: if no labels at all, use the global list
         if not per_example_types:
             per_example_types = list(entity_types)
-        cand_count_sum += len(per_example_types)
 
         formatted = format_ner_example(
             text, entities, per_example_types, tokenizer,
             descriptions=descriptions, use_descriptions=use_descriptions,
         )
         tokens = tokenizer(formatted, truncation=True, max_length=max_seq_length)
+        # CRITICAL: if truncation cut the assistant marker, the completion-only
+        # collator labels this example all -100. With batch_size>1, a microbatch
+        # of only such examples gives loss=NaN -> NaN grads -> the ENTIRE adapter
+        # is corrupted (emits "!!!" -> eval all-zeros). DROP these examples; a
+        # missing example is infinitely better than a poisoned training step.
+        if not _target_survives(tokens["input_ids"]):
+            truncated_targets += 1
+            continue
+        cand_count_sum += len(per_example_types)
         if return_tokenized:
             records.append({
                 "input_ids": tokens["input_ids"],
@@ -327,6 +348,16 @@ def _load_jsonl_as_chat_dataset(
         "Loaded %d %s examples from %s — avg %.1f candidate labels/example (target=%d)",
         len(records), split_name, path, avg, n_candidates,
     )
+    if truncated_targets:
+        total = len(records) + truncated_targets
+        pct = truncated_targets / total * 100 if total else 0.0
+        emit = logger.error if pct >= 10 else logger.warning
+        emit(
+            "TARGET-TRUNCATION [%s]: DROPPED %d/%d examples (%.1f%%) whose assistant "
+            "target was cut at max_seq_length=%d — keeping them would NaN-corrupt the "
+            "adapter. If this %% is high, raise --qwen-seq-len (1280/1536) to keep more data.",
+            split_name, truncated_targets, total, pct, max_seq_length,
+        )
     return hf_datasets.Dataset.from_list(records)
 
 
@@ -473,16 +504,22 @@ def finetune_qwen(
     # Persist the contract even when names-only, so inference matches deterministically.
     save_prompt_artifacts(cfg.run_dir, descriptions, use_descriptions)
 
-    # Mod 2 prompts are long (~20 definitions). With a small max_seq_length the
-    # Text — or the assistant JSON target — gets truncated, silently corrupting
-    # training. Warn loudly so the user bumps --qwen-seq-len (≥1024 recommended).
-    if use_descriptions and cfg.qwen_max_seq_length < 1024:
+    # Mod 2 prompts are long (~20 definitions, ~850 tokens). If max_seq_length is
+    # too short the assistant JSON TARGET is truncated; the completion-only collator
+    # then finds NO response tokens, loss becomes NaN, and the adapter is corrupted
+    # (emits "!!!" garbage -> eval all-zeros). A warning alone was missed in practice
+    # and cost a full training run, so AUTO-RAISE to a safe floor. To keep a short
+    # seq for VRAM, disable descriptions via --qwen-no-label-descriptions instead.
+    _SAFE_DESC_SEQ = 1024
+    if use_descriptions and cfg.qwen_max_seq_length < _SAFE_DESC_SEQ:
         logger.warning(
-            "Mod2: qwen_max_seq_length=%d is likely TOO SHORT for descriptioned "
-            "prompts (~%d candidate definitions) — the Text/target may be truncated. "
-            "Strongly recommend --qwen-seq-len 1024 (or 1280) for this run.",
-            cfg.qwen_max_seq_length, n_candidates,
+            "Mod2: qwen_max_seq_length=%d is TOO SHORT for descriptioned prompts — "
+            "it would truncate the assistant target and CORRUPT training (NaN loss -> "
+            "garbage output). AUTO-RAISING to %d. If VRAM is tight, drop descriptions "
+            "with --qwen-no-label-descriptions instead.",
+            cfg.qwen_max_seq_length, _SAFE_DESC_SEQ,
         )
+        cfg.qwen_max_seq_length = _SAFE_DESC_SEQ
 
     retriever = _load_label_retriever(cfg) if cfg.qwen_train_hard_negatives else None
     if not cfg.qwen_train_hard_negatives:
@@ -633,6 +670,23 @@ def finetune_qwen(
         tokenizer=tokenizer,
     )
 
+    # Safety net: abort the moment loss goes NaN/Inf, instead of silently
+    # producing a corrupted adapter after hours (root cause of the all-zero run).
+    import math as _math
+    from transformers import TrainerCallback
+
+    class _NaNAbortCallback(TrainerCallback):
+        def on_log(self, args, state, control, logs=None, **kwargs):
+            if logs and "loss" in logs:
+                loss = logs["loss"]
+                if loss is None or (isinstance(loss, float) and (_math.isnan(loss) or _math.isinf(loss))):
+                    logger.error(
+                        "NaN/Inf loss detected at step %s — ABORTING training to avoid "
+                        "saving a corrupted adapter. Lower --qwen-lr (e.g. 1e-4) and retry.",
+                        state.global_step,
+                    )
+                    control.should_training_stop = True
+
     _trainer_params = set(_inspect.signature(SFTTrainer.__init__).parameters)
     _trainer_kwargs: dict = dict(
         model=model,
@@ -640,6 +694,7 @@ def finetune_qwen(
         train_dataset=train_dataset,
         eval_dataset=val_dataset,
         data_collator=data_collator,
+        callbacks=[_NaNAbortCallback()],
     )
     # Pass tokenizer under the right param name depending on trl version
     if "tokenizer" in _trainer_params:
