@@ -138,10 +138,12 @@ if "peft_config" in p:
 else:
     from peft import get_peft_model
     kw["model"] = get_peft_model(model, lora)
-tk = SFTTrainer(**kw)
 
-print(">>> START TRAIN", flush=True)
+GuardedSFT = QT._make_grad_guarded_trainer(SFTTrainer)
+tk = GuardedSFT(**kw)
+
+print(">>> START TRAIN (with non-finite-gradient guard)", flush=True)
 tk.train()
 
 bad = sum(1 for n,pp in tk.model.named_parameters() if pp.requires_grad and not torch.isfinite(pp).all())
-print(f">>> DONE. non-finite adapter tensors = {bad}", flush=True)
+print(f">>> DONE. non-finite adapter tensors = {bad}  |  grad-guard skips = {getattr(tk,'_gg_total_skips',0)}", flush=True)

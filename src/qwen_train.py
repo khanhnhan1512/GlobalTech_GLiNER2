@@ -362,6 +362,79 @@ def _load_jsonl_as_chat_dataset(
 
 
 # ---------------------------------------------------------------------------
+# Non-finite-gradient guard
+# ---------------------------------------------------------------------------
+
+def _make_grad_guarded_trainer(base_cls, max_consecutive_skips: int = 30):
+    """Return a subclass of ``base_cls`` (an SFTTrainer/Trainer) that SKIPS any
+    optimizer step whose gradients are non-finite, instead of applying a NaN/Inf
+    update that permanently corrupts the (LoRA) weights.
+
+    Why this exists: bf16 training has no gradient scaler, so a single overflowing
+    batch makes the gradient NaN -> the update poisons every parameter -> all
+    subsequent forwards are NaN -> the whole adapter is dead (the server's
+    "grad_norm finite for a few steps, then NaN forever" failure on H100). fp16's
+    AMP scaler handles exactly this by skipping the step; we replicate that for
+    bf16. A purely transient overflow is skipped and training continues healthily;
+    a permanent divergence (``max_consecutive_skips`` skips in a row) stops the run
+    gracefully so the post-train finite-check can still save the last good adapter.
+
+    The guard runs at ``optimizer.step`` time, i.e. AFTER gradient-norm clipping
+    (so a pure +/-Inf grad has already been clipped to 0 and is harmless; only true
+    NaNs — which clipping turns into NaN, not 0 — need skipping here).
+    """
+    import torch as _torch
+
+    class _GradGuardedTrainer(base_cls):  # type: ignore[valid-type, misc]
+        _gg_total_skips = 0
+        _gg_consec_skips = 0
+
+        def create_optimizer(self):
+            optimizer = super().create_optimizer()
+            inner = self.optimizer  # raw torch optimizer (accelerate wraps it later)
+            orig_step = inner.step
+            trainer = self
+
+            def _guarded_step(*args, **kwargs):
+                bad = False
+                for group in inner.param_groups:
+                    for p in group["params"]:
+                        g = p.grad
+                        if g is not None and not _torch.isfinite(g).all():
+                            bad = True
+                            break
+                    if bad:
+                        break
+                if bad:
+                    trainer._gg_total_skips += 1
+                    trainer._gg_consec_skips += 1
+                    logger.warning(
+                        "Non-finite gradient -> SKIPPING optimizer step "
+                        "(consecutive=%d, total=%d). Adapter weights protected.",
+                        trainer._gg_consec_skips, trainer._gg_total_skips,
+                    )
+                    inner.zero_grad(set_to_none=True)
+                    if trainer._gg_consec_skips >= max_consecutive_skips:
+                        logger.error(
+                            "%d consecutive non-finite gradient steps — training has "
+                            "PERMANENTLY diverged. Stopping gracefully so the last "
+                            "good adapter can be saved. Investigate the env "
+                            "(bitsandbytes/torch version, GPU, QWEN_ATTN_IMPL).",
+                            trainer._gg_consec_skips,
+                        )
+                        trainer.control.should_training_stop = True
+                    return None
+                trainer._gg_consec_skips = 0
+                return orig_step(*args, **kwargs)
+
+            inner.step = _guarded_step
+            return optimizer
+
+    _GradGuardedTrainer.__name__ = f"GradGuarded{base_cls.__name__}"
+    return _GradGuardedTrainer
+
+
+# ---------------------------------------------------------------------------
 # QLoRA fine-tuning
 # ---------------------------------------------------------------------------
 
@@ -729,21 +802,18 @@ def finetune_qwen(
         tokenizer=tokenizer,
     )
 
-    # Safety net: abort the moment loss goes NaN/Inf, instead of silently
-    # producing a corrupted adapter after hours (root cause of the all-zero run).
+    # Log-only NaN surfacer. We set logging_nan_inf_filter=False above so the logged
+    # loss is truthful (transformers otherwise hides a NaN loss behind the running
+    # average). We do NOT abort here — the grad-guard below handles non-finite
+    # gradients gracefully by skipping the step, and decides when divergence is
+    # permanent. This callback just makes the failure visible in the log.
     import math as _math
     from transformers import TrainerCallback
 
-    class _NaNAbortCallback(TrainerCallback):
+    class _NaNLogCallback(TrainerCallback):
         def on_log(self, args, state, control, logs=None, **kwargs):
             if not logs:
                 return
-            # Check BOTH loss and grad_norm. transformers' logging_nan_inf_filter
-            # substitutes the running-average for a NaN loss before logging (so the
-            # log shows a healthy-looking 0/decaying loss while grad_norm=nan) — that
-            # masked the real failure for an entire 85-minute run. grad_norm is NOT
-            # filtered, so it is the reliable early NaN signal. We also set
-            # logging_nan_inf_filter=False below so the loss itself is truthful.
             for key in ("loss", "grad_norm"):
                 v = logs.get(key)
                 if v is None:
@@ -753,24 +823,20 @@ def finetune_qwen(
                 except (TypeError, ValueError):
                     continue
                 if _math.isnan(fv) or _math.isinf(fv):
-                    logger.error(
-                        "NaN/Inf %s (=%s) at step %s — ABORTING after %s steps to "
-                        "avoid wasting hours on a corrupted adapter. Likely an "
-                        "attention-backend/bitsandbytes env issue: set "
-                        "QWEN_ATTN_IMPL=eager and verify package versions.",
-                        key, v, state.global_step, state.global_step,
-                    )
-                    control.should_training_stop = True
+                    logger.warning("Non-finite %s (=%s) logged at step %s.",
+                                   key, v, state.global_step)
                     return
 
     _trainer_params = set(_inspect.signature(SFTTrainer.__init__).parameters)
+    # Wrap the trainer with a non-finite-gradient guard (see _make_grad_guarded_trainer).
+    _GuardedTrainer = _make_grad_guarded_trainer(SFTTrainer)
     _trainer_kwargs: dict = dict(
         model=model,
         args=sft_config,
         train_dataset=train_dataset,
         eval_dataset=val_dataset,
         data_collator=data_collator,
-        callbacks=[_NaNAbortCallback()],
+        callbacks=[_NaNLogCallback()],
     )
     # Pass tokenizer under the right param name depending on trl version
     if "tokenizer" in _trainer_params:
@@ -784,10 +850,18 @@ def finetune_qwen(
         from peft import get_peft_model
         _trainer_kwargs["model"] = get_peft_model(model, lora_config)
 
-    trainer = SFTTrainer(**_trainer_kwargs)
+    trainer = _GuardedTrainer(**_trainer_kwargs)
 
     logger.info("Starting SFT training...")
     trainer.train()
+
+    _skips = getattr(trainer, "_gg_total_skips", 0)
+    if _skips:
+        logger.warning(
+            "Grad-guard skipped %d non-finite optimizer step(s) during training. "
+            "If this is a large fraction of steps the adapter is under-trained — "
+            "investigate the env (bitsandbytes/torch version, GPU).", _skips,
+        )
 
     # Guard: never save a NaN/Inf adapter (the all-zero-eval bug). Fail loudly HERE
     # rather than after a multi-hour eval on a corrupted model.
