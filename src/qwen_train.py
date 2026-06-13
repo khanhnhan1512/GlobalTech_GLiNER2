@@ -604,12 +604,35 @@ def finetune_qwen(
         bnb_4bit_use_double_quant=True,
     )
 
-    model = AutoModelForCausalLM.from_pretrained(
-        cfg.qwen_model,
-        quantization_config=bnb_config,
-        device_map=device_map,
-        trust_remote_code=True,
-    )
+    # CRITICAL: pin a stable attention backend. If flash-attn is installed (common
+    # on H100/L40 servers, absent on most dev boxes), transformers auto-selects
+    # flash_attention_2, which produces NaN gradients from step 1 when combined
+    # with gradient checkpointing + bf16 + QLoRA on Hopper/Ada — the exact
+    # "works locally, NaN on server" failure. SDPA is fast and numerically stable;
+    # fall back to eager if a given transformers/GPU combo lacks an SDPA kernel.
+    _attn_impl = os.environ.get("QWEN_ATTN_IMPL", "sdpa")
+    try:
+        model = AutoModelForCausalLM.from_pretrained(
+            cfg.qwen_model,
+            quantization_config=bnb_config,
+            device_map=device_map,
+            trust_remote_code=True,
+            attn_implementation=_attn_impl,
+        )
+    except (ValueError, ImportError, RuntimeError) as _attn_exc:
+        logger.warning(
+            "attn_implementation=%s unavailable (%s) — falling back to eager.",
+            _attn_impl, _attn_exc,
+        )
+        _attn_impl = "eager"
+        model = AutoModelForCausalLM.from_pretrained(
+            cfg.qwen_model,
+            quantization_config=bnb_config,
+            device_map=device_map,
+            trust_remote_code=True,
+            attn_implementation="eager",
+        )
+    logger.info("Qwen attention backend pinned to: %s", _attn_impl)
     model.config.use_cache = False
     model.config.pretraining_tp = 1
 
@@ -669,6 +692,10 @@ def finetune_qwen(
         report_to="none",
         gradient_checkpointing=True,
         dataloader_num_workers=0,
+        # Do NOT mask NaN/Inf losses behind the running-average in the logs — we
+        # WANT to see a NaN loss immediately so the abort callback fires in the
+        # first minute instead of after a full epoch on dead weights.
+        logging_nan_inf_filter=False,
     )
     if "gradient_checkpointing_kwargs" in _sft_params:
         _sft_kwargs["gradient_checkpointing_kwargs"] = {"use_reentrant": False}
@@ -709,19 +736,32 @@ def finetune_qwen(
 
     class _NaNAbortCallback(TrainerCallback):
         def on_log(self, args, state, control, logs=None, **kwargs):
-            if not logs or logs.get("loss") is None:
+            if not logs:
                 return
-            try:
-                loss = float(logs["loss"])  # handles numpy floats too (isinstance(float) missed them before)
-            except (TypeError, ValueError):
-                return
-            if _math.isnan(loss) or _math.isinf(loss):
-                logger.error(
-                    "NaN/Inf loss at step %s — ABORTING to avoid saving a corrupted "
-                    "adapter. Check --qwen-seq-len covers the prompts; lower --qwen-lr.",
-                    state.global_step,
-                )
-                control.should_training_stop = True
+            # Check BOTH loss and grad_norm. transformers' logging_nan_inf_filter
+            # substitutes the running-average for a NaN loss before logging (so the
+            # log shows a healthy-looking 0/decaying loss while grad_norm=nan) — that
+            # masked the real failure for an entire 85-minute run. grad_norm is NOT
+            # filtered, so it is the reliable early NaN signal. We also set
+            # logging_nan_inf_filter=False below so the loss itself is truthful.
+            for key in ("loss", "grad_norm"):
+                v = logs.get(key)
+                if v is None:
+                    continue
+                try:
+                    fv = float(v)
+                except (TypeError, ValueError):
+                    continue
+                if _math.isnan(fv) or _math.isinf(fv):
+                    logger.error(
+                        "NaN/Inf %s (=%s) at step %s — ABORTING after %s steps to "
+                        "avoid wasting hours on a corrupted adapter. Likely an "
+                        "attention-backend/bitsandbytes env issue: set "
+                        "QWEN_ATTN_IMPL=eager and verify package versions.",
+                        key, v, state.global_step, state.global_step,
+                    )
+                    control.should_training_stop = True
+                    return
 
     _trainer_params = set(_inspect.signature(SFTTrainer.__init__).parameters)
     _trainer_kwargs: dict = dict(
