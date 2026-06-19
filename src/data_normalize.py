@@ -205,15 +205,55 @@ def normalise_synthetic_file(
 # Public API
 # ---------------------------------------------------------------------------
 
+def _to_canonical_format(example: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Convert any recognised record format to {"input": str, "output": dict}.
+
+    Handles two source formats:
+    - Canonical: {"input": "...", "output": {"entities": {...}, ...}}
+    - Flat text: {"text": "...", "entities": {...}, ...}  (GLiNER-style)
+
+    Returns None when the record cannot be recognised (caller should skip/drop).
+    """
+    if "input" in example:
+        if "output" not in example:
+            return dict(example, output={})
+        return example
+    if "text" in example:
+        output = dict(example.get("output", {}))
+        for key in ("entities", "entity_descriptions", "classifications",
+                    "relations", "json_structures"):
+            if key in example and key not in output:
+                output[key] = example[key]
+        return {"input": example["text"], "output": output}
+    return None
+
+
 def _passthrough_example(
     example: Dict[str, Any],
     source_file: str,
-) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-    """Return example as-is (no label mapping). Used for open_label_mode."""
-    text: str = example.get("input", "")
-    output: Dict[str, Any] = example.get("output", {})
+) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
+    """Normalise and pass through example (no label mapping). Used for open_label_mode.
+
+    Returns (canonical_example_or_None, audit_record).  None means the example
+    had an unrecognised format and should be dropped.
+    """
+    canon = _to_canonical_format(example)
+    if canon is None:
+        audit: Dict[str, Any] = {
+            "source_file": source_file,
+            "input_preview": str(list(example.keys()))[:120],
+            "raw_labels": [],
+            "mappings": {},
+            "unknown": [],
+            "dropped": True,
+            "note": "open_label_mode – unrecognised format, no 'input' or 'text' key",
+        }
+        return None, audit
+
+    text: str = canon["input"]
+    output: Dict[str, Any] = canon.get("output", {})
     raw_entities: Dict[str, List[str]] = output.get("entities", {})
-    audit: Dict[str, Any] = {
+    audit = {
         "source_file": source_file,
         "input_preview": text[:120],
         "raw_labels": list(raw_entities.keys()),
@@ -222,7 +262,7 @@ def _passthrough_example(
         "dropped": False,
         "note": "open_label_mode – no normalisation applied",
     }
-    return example, audit
+    return canon, audit
 
 
 def normalise_and_merge(cfg: PipelineConfig) -> NormaliseResult:
@@ -245,7 +285,6 @@ def normalise_and_merge(cfg: PipelineConfig) -> NormaliseResult:
     # --- Company/primary training data ---
     if os.path.exists(cfg.train_company_path):
         company_examples = _load_jsonl(cfg.train_company_path)
-        merged.extend(company_examples)
         result.source_files.append(cfg.train_company_path)
         result.total_source_examples += len(company_examples)
         logger.info(
@@ -253,16 +292,37 @@ def normalise_and_merge(cfg: PipelineConfig) -> NormaliseResult:
             len(company_examples), cfg.train_company_path,
         )
         note = "open_label_mode – passthrough" if cfg.open_label_mode else "company data – no normalisation applied"
+        skipped_fmt = 0
         for ex in company_examples:
+            canon = _to_canonical_format(ex)
+            if canon is None:
+                skipped_fmt += 1
+                audit_records.append({
+                    "source_file": os.path.basename(cfg.train_company_path),
+                    "input_preview": str(list(ex.keys()))[:120],
+                    "raw_labels": [],
+                    "mappings": {},
+                    "unknown": [],
+                    "dropped": True,
+                    "note": "unrecognised format – no 'input' or 'text' key",
+                })
+                continue
+            merged.append(canon)
             audit_records.append({
                 "source_file": os.path.basename(cfg.train_company_path),
-                "input_preview": ex.get("input", "")[:120],
-                "raw_labels": list(ex.get("output", {}).get("entities", {}).keys()),
+                "input_preview": canon["input"][:120],
+                "raw_labels": list(canon.get("output", {}).get("entities", {}).keys()),
                 "mappings": {},
                 "unknown": [],
                 "dropped": False,
                 "note": note,
             })
+        if skipped_fmt:
+            logger.warning(
+                "Skipped %d company examples with unrecognised format "
+                "(missing 'input'/'text' key) in %s",
+                skipped_fmt, cfg.train_company_path,
+            )
     else:
         logger.warning("Train file not found: %s", cfg.train_company_path)
 
@@ -277,11 +337,18 @@ def normalise_and_merge(cfg: PipelineConfig) -> NormaliseResult:
 
         if cfg.open_label_mode:
             source_name = os.path.basename(syn_path)
+            syn_skipped = 0
             for ex in raw_examples:
                 norm, audit = _passthrough_example(ex, source_name)
                 audit_records.append(audit)
-                merged.append(norm)
-            logger.info("%s: %d examples (open_label_mode passthrough)", source_name, len(raw_examples))
+                if norm is not None:
+                    merged.append(norm)
+                else:
+                    syn_skipped += 1
+            logger.info(
+                "%s: %d examples (open_label_mode passthrough, %d skipped – bad format)",
+                source_name, len(raw_examples) - syn_skipped, syn_skipped,
+            )
         else:
             normalised = normalise_synthetic_file(
                 syn_path, mapping_counts, unknown_labels, audit_records
