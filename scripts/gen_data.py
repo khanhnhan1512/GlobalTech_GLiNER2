@@ -91,14 +91,22 @@ def generate_ner_data(label: str, description: str, language: str, num_samples: 
                     if line.startswith('{') and line.endswith('}'):
                         try:
                             json_obj = json.loads(line)
-                            
-                            # GẮN DESCRIPTION CHUẨN NGỮ NGHĨA VÀO DATA
-                            if "output" in json_obj and "entities" in json_obj["output"]:
-                                json_obj["output"]["entity_descriptions"] = {
-                                    k: description if k.upper() == label.upper() else f"Thực thể {k}" 
-                                    for k in json_obj["output"]["entities"].keys()
-                                }
-                                
+
+                            if "output" not in json_obj or "entities" not in json_obj["output"]:
+                                continue
+
+                            # Chỉ giữ lại entities của target label, bỏ các label phụ do LLM tự sinh
+                            # để tránh description không khớp khi merge với training data cũ
+                            target_mentions = {
+                                k: v for k, v in json_obj["output"]["entities"].items()
+                                if k.upper() == label.upper()
+                            }
+                            if not target_mentions:
+                                continue  # Bỏ qua nếu không có mention nào của target label
+
+                            json_obj["output"]["entities"] = target_mentions
+                            json_obj["output"]["entity_descriptions"] = {label: description}
+
                             fout.write(json.dumps(json_obj, ensure_ascii=False) + "\n")
                             total_generated += 1
                             pbar.update(1)
