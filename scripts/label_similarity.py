@@ -60,24 +60,36 @@ def find_similar_labels(
     description: str,
     threshold: float = 0.40,
     top_k: int = 3,
+    registry: Optional[Dict[str, str]] = None,
 ) -> List[Dict]:
-    """Return up to top_k canonical labels similar to (name, description).
+    """Return up to top_k labels similar to (name, description).
 
     Result dict per match:
-        label          — canonical label string
+        label          — label string
         match_type     — "exact_map" | "fuzzy"
         name_sim       — SequenceMatcher score on label name
-        keyword_score  — fraction of name tokens found in canonical name/desc
+        keyword_score  — fraction of name tokens found in label name/desc
         desc_sim       — Jaccard on description words
         combined_score — weighted combination used for ranking
-        canonical_desc — description of the matched canonical label
+        canonical_desc — description of the matched label
 
     Empty list → no similar label found; the new label should be added.
+
+    registry : optional {LABEL_NAME: description} extracted from a trained
+               model's training data.  When provided the comparison is made
+               against these entries instead of the built-in CANONICAL_LABELS,
+               which is required for open-label trained models like
+               open_cross_rich_v2 whose label set differs from the fixed 12.
     """
+    if registry:
+        return _find_in_registry(name, description, registry, threshold, top_k)
+
     # ------------------------------------------------------------------
-    # Pass 1: exact lookup in LABEL_MAP (handles vi/zh variant spellings)
+    # Default path: fixed 12 canonical labels (original behaviour)
     # ------------------------------------------------------------------
     name_stripped = name.strip()
+
+    # Pass 1: exact lookup in LABEL_MAP (handles vi/zh variant spellings)
     for variant, canonical in LABEL_MAP.items():
         if variant.upper() == name_stripped.upper():
             canon_desc = STANDARD_DESCRIPTIONS.get(canonical, "")
@@ -91,9 +103,7 @@ def find_similar_labels(
                 "canonical_desc": canon_desc,
             }]
 
-    # ------------------------------------------------------------------
     # Pass 2: fuzzy scoring against all 12 canonical labels
-    # ------------------------------------------------------------------
     results: List[Dict] = []
     for canonical in CANONICAL_LABELS:
         canon_desc = STANDARD_DESCRIPTIONS.get(canonical, "")
@@ -102,13 +112,57 @@ def find_similar_labels(
         kw = _keyword_overlap(name_stripped, canonical, canon_desc)
         ds = _desc_jaccard(description, canon_desc)
 
-        # Weighted combination: name identity matters most, keywords second, desc last
-        # (desc can be 0 when user writes in Vietnamese → don't let it dominate)
         combined = 0.45 * ns + 0.35 * kw + 0.20 * ds
 
         if combined >= threshold:
             results.append({
                 "label": canonical,
+                "match_type": "fuzzy",
+                "name_sim": round(ns, 3),
+                "keyword_score": round(kw, 3),
+                "desc_sim": round(ds, 3),
+                "combined_score": round(combined, 3),
+                "canonical_desc": canon_desc,
+            })
+
+    results.sort(key=lambda x: -x["combined_score"])
+    return results[:top_k]
+
+
+def _find_in_registry(
+    name: str,
+    description: str,
+    registry: Dict[str, str],
+    threshold: float,
+    top_k: int,
+) -> List[Dict]:
+    """Compare (name, description) against a dynamic {label: desc} registry."""
+    name_stripped = name.strip()
+
+    # Pass 1: exact name match
+    for label in registry:
+        if label.upper() == name_stripped.upper():
+            canon_desc = registry[label]
+            return [{
+                "label": label,
+                "match_type": "exact_map",
+                "name_sim": 1.0,
+                "keyword_score": 1.0,
+                "desc_sim": round(_desc_jaccard(description, canon_desc), 3),
+                "combined_score": 1.0,
+                "canonical_desc": canon_desc,
+            }]
+
+    # Pass 2: fuzzy scoring against all registry entries
+    results: List[Dict] = []
+    for label, canon_desc in registry.items():
+        ns = _name_sim(name_stripped, label)
+        kw = _keyword_overlap(name_stripped, label, canon_desc)
+        ds = _desc_jaccard(description, canon_desc)
+        combined = 0.45 * ns + 0.35 * kw + 0.20 * ds
+        if combined >= threshold:
+            results.append({
+                "label": label,
                 "match_type": "fuzzy",
                 "name_sim": round(ns, 3),
                 "keyword_score": round(kw, 3),

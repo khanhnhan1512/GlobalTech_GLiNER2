@@ -23,6 +23,7 @@ Run:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sys
@@ -66,10 +67,58 @@ BATCH_SIZE = 10
 GEN_SECONDS_PER_BATCH = 6.0
 
 # Training estimates (rough, to be calibrated on real hardware)
-# Based on open_cross_rich_v2 data size ~267K records, 3 epochs
 TRAIN_GLINER_HOURS_ESTIMATE = "2–4"
 TRAIN_QWEN_HOURS_ESTIMATE   = "2–4"
-ORIGINAL_TRAIN_SIZE         = 267_000  # approximate size of train_final_85.jsonl
+ORIGINAL_TRAIN_SIZE         = 267_000  # approximate size of train_final_85_rich_desc.jsonl
+
+# ---------------------------------------------------------------------------
+# Model label registry — populated at startup from the best run's training data
+# ---------------------------------------------------------------------------
+
+_BEST_RUN_ID: str = "open_cross_rich_v2"
+_MODEL_LABEL_REGISTRY: Dict[str, str] = {}   # {LABEL_NAME: description}
+
+
+def _load_model_registry(run_id: str, max_scan_lines: int = 10_000) -> Dict[str, str]:
+    """Scan train_merged.jsonl of a run to build {LABEL_NAME: description}.
+
+    Stops after max_scan_lines to keep startup fast — in a well-shuffled
+    dataset the full label set appears well within the first 10 K lines.
+    Falls back to an empty dict if the file is missing.
+    """
+    merged_path = _PROJECT_ROOT / "output" / "runs" / run_id / "train_merged.jsonl"
+    if not merged_path.exists():
+        logger.warning(
+            "train_merged.jsonl not found for run_id '%s' at %s — registry will be empty.",
+            run_id, merged_path,
+        )
+        return {}
+
+    registry: Dict[str, str] = {}
+    scanned = 0
+    with open(merged_path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            scanned += 1
+            if scanned > max_scan_lines:
+                break
+            try:
+                raw = json.loads(line)
+                descs = raw.get("output", {}).get("entity_descriptions", {})
+                for label, desc in descs.items():
+                    key = label.upper()
+                    if key not in registry and desc:
+                        registry[key] = desc
+            except (json.JSONDecodeError, KeyError, TypeError):
+                continue
+
+    logger.info(
+        "Model registry loaded from run '%s': %d labels (scanned %d lines).",
+        run_id, len(registry), scanned,
+    )
+    return registry
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -181,23 +230,26 @@ def _train_estimate(num_new_samples: int) -> dict:
 
 @app.get("/health", summary="Health check")
 def health():
-    """Kiểm tra server đang chạy và trả về danh sách canonical labels."""
+    """Kiểm tra server đang chạy và trả về thông tin best model + danh sách labels."""
+    labels = sorted(_MODEL_LABEL_REGISTRY.keys())
     return {
         "status": "ok",
-        "canonical_label_count": len(CANONICAL_LABELS),
-        "canonical_labels": CANONICAL_LABELS,
+        "best_run_id": _BEST_RUN_ID,
+        "model_label_count": len(labels),
+        "model_labels": labels,
     }
 
 
-@app.get("/labels/canonical", summary="Danh sách label hiện có")
+@app.get("/labels/canonical", summary="Danh sách label của best model")
 def list_canonical_labels():
-    """Trả về toàn bộ canonical labels và mô tả đang được sử dụng."""
+    """Trả về toàn bộ labels của best model kèm mô tả."""
     return {
+        "best_run_id": _BEST_RUN_ID,
         "labels": [
-            {"name": lbl, "description": STANDARD_DESCRIPTIONS.get(lbl, "")}
-            for lbl in CANONICAL_LABELS
+            {"name": lbl, "description": _MODEL_LABEL_REGISTRY.get(lbl, "")}
+            for lbl in sorted(_MODEL_LABEL_REGISTRY.keys())
         ],
-        "total": len(CANONICAL_LABELS),
+        "total": len(_MODEL_LABEL_REGISTRY),
     }
 
 
@@ -210,7 +262,7 @@ def check_labels(req: CheckRequest):
     """
     results = []
     for item in req.labels:
-        similar = find_similar_labels(item.name, item.description)
+        similar = find_similar_labels(item.name, item.description, registry=_MODEL_LABEL_REGISTRY or None)
         if similar:
             top = similar[0]
             if top["match_type"] == "exact_map":
@@ -445,9 +497,10 @@ def _run_generation(job_id: str, req: GenerateRequest) -> None:
         _jobs[job_id]["output_files"] = output_files
         if output_files:
             _jobs[job_id]["next_step"] = (
-                "Gen data xong. Bước tiếp theo:\n"
-                "1. Merge file mới với train_final_85.jsonl\n"
-                "2. Chạy lại pipeline với run_id mới và --train-file pointing to merged file\n"
+                f"Gen data xong. Bước tiếp theo:\n"
+                f"1. Merge các file mới vào train_final_85_rich_desc.jsonl\n"
+                f"2. Chạy lại pipeline với run_id mới, --train-file trỏ tới file đã merge, "
+                f"--open-labels (retrain trên nền best model '{_BEST_RUN_ID}')\n"
                 f"Files sinh ra: {output_files}"
             )
 
@@ -462,14 +515,37 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="NER Label Addition API")
     parser.add_argument("--host", default="0.0.0.0", help="Host to bind (default: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=9000, help="Port to listen on (default: 9000)")
+    parser.add_argument(
+        "--best-run-id",
+        default="open_cross_rich_v2",
+        help=(
+            "Run ID of the current best model. "
+            "Label similarity checks are made against this run's training labels. "
+            "Generated data will be intended for retraining this model. "
+            "(default: open_cross_rich_v2)"
+        ),
+    )
     args = parser.parse_args()
 
-    # Bypass proxy for local vLLM calls (gen_data also sets these, but set here too for safety)
+    # Bypass proxy for local vLLM calls
     os.environ["NO_PROXY"] = os.environ.get("NO_PROXY", "127.0.0.1,localhost,0.0.0.0")
     os.environ["no_proxy"] = os.environ.get("no_proxy", "127.0.0.1,localhost,0.0.0.0")
 
+    # Load model label registry from best run's training data
+    _BEST_RUN_ID = args.best_run_id
+    _MODEL_LABEL_REGISTRY = _load_model_registry(_BEST_RUN_ID)
+    if not _MODEL_LABEL_REGISTRY:
+        logger.warning(
+            "Registry empty — falling back to CANONICAL_LABELS from config.py. "
+            "Check that output/runs/%s/train_merged.jsonl exists on this machine.",
+            _BEST_RUN_ID,
+        )
+        _MODEL_LABEL_REGISTRY = {
+            lbl: STANDARD_DESCRIPTIONS.get(lbl, "") for lbl in CANONICAL_LABELS
+        }
+
     logger.info("Starting NER Label Addition API on %s:%d", args.host, args.port)
-    logger.info("Canonical labels: %s", ", ".join(CANONICAL_LABELS))
+    logger.info("Best model run : %s  (%d labels)", _BEST_RUN_ID, len(_MODEL_LABEL_REGISTRY))
     logger.info("Gen output dir : %s", GEN_OUTPUT_DIR)
     logger.info("vLLM port      : %d (default)", VLLM_PORT_DEFAULT)
 
