@@ -89,7 +89,7 @@ from config import (  # noqa: E402
     CANONICAL_LABELS,
     STANDARD_DESCRIPTIONS,
 )
-from evaluate import extract_labels_from_data  # noqa: E402
+from evaluate import extract_labels_from_data, extract_label_schema_from_data  # noqa: E402
 from data_normalize import normalise_and_merge, split_train_val, print_normalise_report  # noqa: E402
 from evaluate import evaluate, save_results, load_results, print_evaluation_summary  # noqa: E402
 from train import load_base_model, load_finetuned_model, finetune  # noqa: E402
@@ -126,9 +126,17 @@ def run_phase1(cfg: PipelineConfig, model=None):
         if model is None:
             model = load_model_for_pipeline(cfg)
 
-        entity_types = extract_labels_from_data(cfg.test_path) if cfg.open_label_mode else CANONICAL_LABELS
         if cfg.open_label_mode:
-            logger.info("open_label_mode: using %d labels from test data", len(entity_types))
+            schema = extract_label_schema_from_data(cfg.test_path)
+            entity_types = sorted(schema.keys()) if schema else extract_labels_from_data(cfg.test_path)
+            logger.info(
+                "open_label_mode: %d labels from test data%s",
+                len(entity_types),
+                " (with descriptions)" if schema else " (no descriptions found)",
+            )
+        else:
+            schema = None
+            entity_types = CANONICAL_LABELS
 
         result = evaluate(
             model=model,
@@ -138,6 +146,7 @@ def run_phase1(cfg: PipelineConfig, model=None):
             batch_size=cfg.batch_size_inference,
             phase="phase1_baseline",
             model_name=cfg.model_name,
+            schema=schema,
         )
 
         save_results(result, cfg.phase1_results_path)
@@ -441,7 +450,17 @@ def run_phase3b(cfg: PipelineConfig, model=None):
         if model is None:
             model = load_finetuned_model(cfg)
 
-        entity_types = extract_labels_from_data(cfg.test_path) if cfg.open_label_mode else CANONICAL_LABELS
+        if cfg.open_label_mode:
+            schema = extract_label_schema_from_data(cfg.test_path)
+            entity_types = sorted(schema.keys()) if schema else extract_labels_from_data(cfg.test_path)
+            logger.info(
+                "open_label_mode: %d labels from test data%s",
+                len(entity_types),
+                " (with descriptions)" if schema else " (no descriptions found)",
+            )
+        else:
+            schema = None
+            entity_types = CANONICAL_LABELS
 
         result = evaluate(
             model=model,
@@ -451,6 +470,7 @@ def run_phase3b(cfg: PipelineConfig, model=None):
             batch_size=cfg.batch_size_inference,
             phase="phase3_finetuned",
             model_name=cfg.model_name + " (fine-tuned)",
+            schema=schema,
         )
 
         save_results(result, cfg.phase3_results_path)

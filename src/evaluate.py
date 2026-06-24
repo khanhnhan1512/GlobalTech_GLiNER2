@@ -145,6 +145,31 @@ def extract_labels_from_data(path: str) -> List[str]:
     return sorted(labels)
 
 
+def extract_label_schema_from_data(path: str) -> Dict[str, str]:
+    """Scan a JSONL file and return {LABEL_NAME: description} mapping.
+
+    Reads entity_descriptions from each example. When a label appears multiple
+    times, the first non-empty description wins.  Returns {} if no
+    entity_descriptions field is present in the file.
+    """
+    schema: Dict[str, str] = {}
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                raw = json.loads(line)
+                descs = raw.get("output", {}).get("entity_descriptions", {})
+                for label, desc in descs.items():
+                    key = label.upper()
+                    if key not in schema and desc:
+                        schema[key] = desc
+            except json.JSONDecodeError:
+                continue
+    return schema
+
+
 def load_gold_examples(path: str) -> List[Dict[str, Any]]:
     """Load JSONL evaluation set.
 
@@ -372,6 +397,7 @@ def evaluate(
     batch_size: int,
     phase: str,
     model_name: str,
+    schema: Optional[Dict[str, str]] = None,
 ) -> EvaluationResult:
     """Run multi-threshold evaluation.
 
@@ -379,11 +405,16 @@ def evaluate(
     ----------
     model       : loaded GLiNER2 instance
     data_path   : path to gold JSONL file
-    entity_types: list of canonical entity type strings
+    entity_types: list of label name strings (used for scoring)
     thresholds  : list of threshold floats to sweep
     batch_size  : inference batch size
     phase       : label for this evaluation run ("phase1_baseline" etc.)
     model_name  : string identifier for the model (for report)
+    schema      : optional {label_name: description} — when provided the model
+                  receives the description strings for inference (matching the
+                  training signal) and predictions are remapped back to label
+                  names before scoring.  Required when the model was trained
+                  with description-conditioned entity types.
 
     Returns
     -------
@@ -392,6 +423,19 @@ def evaluate(
     gold_examples = load_gold_examples(data_path)
     texts = [ex["input"] for ex in gold_examples]
     gold_sets = [ex["gold_entities"] for ex in gold_examples]
+
+    # Build inference types and reverse-map when schema is provided.
+    # The model was trained to respond to description strings, not bare label names.
+    if schema:
+        inference_types = list(schema.values())
+        desc_to_label = {desc: lbl for lbl, desc in schema.items()}
+        logger.info(
+            "[%s] schema mode: passing %d descriptions to model, will remap to label names.",
+            phase, len(inference_types),
+        )
+    else:
+        inference_types = entity_types
+        desc_to_label = None
 
     result = EvaluationResult(
         phase=phase,
@@ -405,9 +449,16 @@ def evaluate(
     # This is much faster than running a separate forward pass per threshold.
     logger.info("[%s] Running single-pass inference (include_confidence=True) ...", phase)
     _t0 = time.perf_counter()
-    scored_preds = _extract_predictions_with_scores(model, texts, entity_types, batch_size)
+    scored_preds = _extract_predictions_with_scores(model, texts, inference_types, batch_size)
 
     if scored_preds:
+        # Remap description keys → label names so scoring uses canonical names.
+        if desc_to_label:
+            scored_preds = [
+                [(mention, desc_to_label.get(etype, etype), score)
+                 for mention, etype, score in triples]
+                for triples in scored_preds
+            ]
         result.inference_time_sec = time.perf_counter() - _t0
         logger.info("[%s] Single-pass succeeded — applying %d thresholds post-hoc.", phase, len(thresholds))
         for thresh in thresholds:
@@ -427,8 +478,14 @@ def evaluate(
             logger.info("[%s] Running inference at threshold=%.2f ...", phase, thresh)
             _t1 = time.perf_counter()
             pred_sets = _extract_predictions_at_threshold(
-                model, texts, entity_types, thresh, batch_size
+                model, texts, inference_types, thresh, batch_size
             )
+            # Remap description keys → label names in fallback path too.
+            if desc_to_label:
+                pred_sets = [
+                    {(mention, desc_to_label.get(etype, etype)) for mention, etype in pset}
+                    for pset in pred_sets
+                ]
             result.inference_time_sec += time.perf_counter() - _t1
             metrics = _compute_threshold_metrics(gold_sets, pred_sets, thresh, entity_types)
             result.all_threshold_results.append(metrics)
