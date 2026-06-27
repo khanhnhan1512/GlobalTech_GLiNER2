@@ -568,12 +568,24 @@ def finetune_qwen(
                 len(descriptions), os.path.basename(cfg.labels_csv_path),
             )
         else:
-            use_descriptions = False
-            logger.warning(
-                "Mod2: qwen_use_label_descriptions=True but labels_csv_path is unset/"
-                "missing (%s) — falling back to NAMES-ONLY. Pass --labels-csv to enable.",
-                cfg.labels_csv_path or "<empty>",
-            )
+            # Fallback: extract descriptions from entity_descriptions field in JSONL
+            from evaluate import extract_label_schema_from_data
+            _fallback = extract_label_schema_from_data(train_path)
+            if _fallback:
+                descriptions = _fallback
+                logger.info(
+                    "Mod2: label descriptions ON — %d descriptions extracted from training JSONL "
+                    "(no --labels-csv provided).",
+                    len(descriptions),
+                )
+            else:
+                use_descriptions = False
+                logger.warning(
+                    "Mod2: qwen_use_label_descriptions=True but labels_csv_path is unset/"
+                    "missing (%s) and no entity_descriptions found in training JSONL — "
+                    "falling back to NAMES-ONLY.",
+                    cfg.labels_csv_path or "<empty>",
+                )
     # Persist the contract even when names-only, so inference matches deterministically.
     save_prompt_artifacts(cfg.run_dir, descriptions, use_descriptions)
 
