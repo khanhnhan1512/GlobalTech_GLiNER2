@@ -78,6 +78,16 @@ ORIGINAL_TRAIN_SIZE         = 267_000  # approximate size of train_final_85_rich
 _BEST_RUN_ID: str = "open_cross_rich_v2"
 _MODEL_LABEL_REGISTRY: Dict[str, str] = {}   # {LABEL_NAME: description}
 
+# ---------------------------------------------------------------------------
+# Training config — set at startup from CLI args
+# ---------------------------------------------------------------------------
+
+_ORIGINAL_TRAIN_FILE: str = ""   # --original-train-file (for Qwen combined train)
+_TEST_FILE: str = ""              # --test-file (Qwen val)
+_QWEN_MAX_SAMPLES: int = 0       # --qwen-max-samples (0 = all)
+_QWEN_EPOCHS: int = 3            # --qwen-epochs
+_SKIP_TRAINING: bool = False     # --skip-training (gen-only mode)
+
 
 def _load_model_registry(run_id: str, max_scan_lines: int = 10_000) -> Dict[str, str]:
     """Scan train_merged.jsonl of a run to build {LABEL_NAME: description}.
@@ -119,6 +129,178 @@ def _load_model_registry(run_id: str, max_scan_lines: int = 10_000) -> Dict[str,
         run_id, len(registry), scanned,
     )
     return registry
+
+
+# ---------------------------------------------------------------------------
+# Training helpers
+# ---------------------------------------------------------------------------
+
+def _combine_jsonl_files(sources: List[str], out_path: str) -> int:
+    """Concat JSONL files → out_path. Returns total line count."""
+    total = 0
+    with open(out_path, "w", encoding="utf-8") as fout:
+        for src in sources:
+            if not os.path.exists(src):
+                continue
+            with open(src, "r", encoding="utf-8") as fin:
+                for line in fin:
+                    if line.strip():
+                        fout.write(line if line.endswith("\n") else line + "\n")
+                        total += 1
+    return total
+
+
+def _split_jsonl(src: str, train_out: str, val_out: str, val_ratio: float = 0.05, seed: int = 42) -> None:
+    """Split a JSONL file into train/val by ratio."""
+    import random as _random
+    rng = _random.Random(seed)
+    with open(src, "r", encoding="utf-8") as f:
+        lines = [l for l in f if l.strip()]
+    rng.shuffle(lines)
+    n_val = max(200, int(len(lines) * val_ratio))
+    with open(val_out, "w", encoding="utf-8") as f:
+        f.writelines(lines[:n_val])
+    with open(train_out, "w", encoding="utf-8") as f:
+        f.writelines(lines[n_val:])
+
+
+def _extract_entity_types(jsonl_path: str, max_lines: int = 5_000) -> List[str]:
+    """Scan JSONL and return sorted list of unique entity type labels."""
+    labels: set = set()
+    with open(jsonl_path, "r", encoding="utf-8") as f:
+        for i, line in enumerate(f):
+            if i >= max_lines:
+                break
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+                ents = row.get("output", row).get("entities", {})
+                if isinstance(ents, dict):
+                    labels.update(ents.keys())
+                elif isinstance(ents, list):
+                    for e in ents:
+                        if isinstance(e, dict) and "label" in e:
+                            labels.add(e["label"])
+            except (json.JSONDecodeError, TypeError, AttributeError):
+                continue
+    return sorted(labels)
+
+
+def _run_bert_training(job_id: str, gen_files: List[str], best_run_dir: str, new_run_dir: str) -> bool:
+    """Run BertLabelClassifier.build_continued() on generated data. Returns True on success."""
+    with _jobs_lock:
+        _jobs[job_id]["phases"]["bert_training"]["status"] = "running"
+    try:
+        from bert_label_classifier import BertLabelClassifier
+
+        if not BertLabelClassifier.exists(best_run_dir):
+            msg = f"No existing BERT classifier at {best_run_dir}"
+            logger.warning("[%s] BERT: %s — skipping.", job_id, msg)
+            with _jobs_lock:
+                _jobs[job_id]["phases"]["bert_training"].update({"status": "skipped", "error": msg})
+            return False
+
+        gen_combined = os.path.join(new_run_dir, "bert_gen_data.jsonl")
+        n = _combine_jsonl_files(gen_files, gen_combined)
+        logger.info("[%s] BERT: combined gen data → %d samples → %s", job_id, n, gen_combined)
+
+        names_path = os.path.join(best_run_dir, "bert_label_names.json")
+        labels_before = 0
+        if os.path.exists(names_path):
+            with open(names_path, "r", encoding="utf-8") as f:
+                labels_before = len(json.load(f).get("label_names", []))
+
+        with _jobs_lock:
+            _jobs[job_id]["phases"]["bert_training"]["labels_before"] = labels_before
+
+        classifier = BertLabelClassifier.build_continued(
+            train_path=gen_combined,
+            load_dir=best_run_dir,
+            save_dir=new_run_dir,
+        )
+
+        with _jobs_lock:
+            _jobs[job_id]["phases"]["bert_training"].update({
+                "status": "done",
+                "labels_after": len(classifier),
+                "new_run_dir": new_run_dir,
+            })
+        logger.info("[%s] BERT done: %d → %d labels, saved to %s", job_id, labels_before, len(classifier), new_run_dir)
+        return True
+
+    except Exception as exc:
+        logger.exception("[%s] BERT training failed: %s", job_id, exc)
+        with _jobs_lock:
+            _jobs[job_id]["phases"]["bert_training"].update({"status": "error", "error": str(exc)})
+        return False
+
+
+def _run_qwen_training(job_id: str, gen_files: List[str], new_run_dir: str) -> bool:
+    """Combine original train + gen data → fine-tune Qwen. Returns True on success."""
+    with _jobs_lock:
+        _jobs[job_id]["phases"]["qwen_training"]["status"] = "running"
+    try:
+        from config import PipelineConfig
+        from qwen_train import finetune_qwen
+
+        # Build combined train file (original + gen)
+        combined_train = os.path.join(new_run_dir, "qwen_combined_train.jsonl")
+        sources: List[str] = []
+        if _ORIGINAL_TRAIN_FILE and os.path.exists(_ORIGINAL_TRAIN_FILE):
+            sources.append(_ORIGINAL_TRAIN_FILE)
+        else:
+            logger.warning("[%s] Qwen: --original-train-file not set — training on gen data only.", job_id)
+        sources.extend(f for f in gen_files if os.path.exists(f))
+        n_total = _combine_jsonl_files(sources, combined_train)
+        logger.info("[%s] Qwen: combined train → %d samples → %s", job_id, n_total, combined_train)
+
+        with _jobs_lock:
+            _jobs[job_id]["phases"]["qwen_training"]["combined_train_samples"] = n_total
+
+        # Val path: prefer test file; fallback to 5% split from combined
+        if _TEST_FILE and os.path.exists(_TEST_FILE):
+            val_path = _TEST_FILE
+            train_for_qwen = combined_train
+            logger.info("[%s] Qwen: using --test-file as val: %s", job_id, val_path)
+        else:
+            val_path = os.path.join(new_run_dir, "qwen_val.jsonl")
+            train_split = os.path.join(new_run_dir, "qwen_train_split.jsonl")
+            _split_jsonl(combined_train, train_split, val_path, val_ratio=0.05)
+            train_for_qwen = train_split
+            logger.info("[%s] Qwen: split 5%% val from combined train.", job_id)
+
+        entity_types = _extract_entity_types(combined_train)
+        logger.info("[%s] Qwen: %d entity types found in combined train.", job_id, len(entity_types))
+
+        cfg = PipelineConfig()
+        cfg.run_dir = new_run_dir
+        cfg.qwen_adapter_dir = os.path.join(new_run_dir, "qwen_adapter")
+        cfg.qwen_use_label_descriptions = True
+        cfg.labels_csv_path = None
+        cfg.label_strategy = "bert"
+        cfg.label_store_top_k = 15
+        cfg.qwen_train_hard_negatives = False  # no BERT loaded yet in this context
+        cfg.qwen_max_train_samples = _QWEN_MAX_SAMPLES
+        cfg.qwen_epochs = _QWEN_EPOCHS
+
+        adapter_dir = finetune_qwen(cfg, train_for_qwen, val_path, entity_types=entity_types)
+
+        with _jobs_lock:
+            _jobs[job_id]["phases"]["qwen_training"].update({
+                "status": "done",
+                "adapter_dir": adapter_dir,
+            })
+        logger.info("[%s] Qwen done. Adapter: %s", job_id, adapter_dir)
+        return True
+
+    except Exception as exc:
+        logger.exception("[%s] Qwen training failed: %s", job_id, exc)
+        with _jobs_lock:
+            _jobs[job_id]["phases"]["qwen_training"].update({"status": "error", "error": str(exc)})
+        return False
+
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -362,19 +544,36 @@ def generate_labels(req: GenerateRequest):
 
     job = {
         "job_id": job_id,
-        "status": "queued",  # queued → running → completed | failed
-        "labels": [
-            {"name": lbl.name, "language": lbl.language}
-            for lbl in req.labels
-        ],
+        # queued → generating → bert_training → qwen_training → completed | failed
+        "status": "queued",
+        "labels": [{"name": lbl.name, "language": lbl.language} for lbl in req.labels],
         "num_samples_per_label": req.num_samples,
         "vllm_port": req.vllm_port,
         "estimate": {"gen_data": gen_est, "training": train_est},
-        "progress": {
-            lbl.name: {"status": "pending", "generated": 0, "output_file": None, "error": None}
-            for lbl in req.labels
+        "phases": {
+            "gen_data": {
+                "status": "pending",
+                "progress": {
+                    lbl.name: {"status": "pending", "generated": 0, "output_file": None, "error": None}
+                    for lbl in req.labels
+                },
+            },
+            "bert_training": {
+                "status": "pending",
+                "labels_before": None,
+                "labels_after": None,
+                "new_run_dir": None,
+                "error": None,
+            },
+            "qwen_training": {
+                "status": "pending",
+                "combined_train_samples": None,
+                "adapter_dir": None,
+                "error": None,
+            },
         },
         "output_files": [],
+        "new_run_dir": None,
         "error": None,
     }
 
@@ -430,23 +629,24 @@ def list_jobs():
 # ---------------------------------------------------------------------------
 
 def _run_generation(job_id: str, req: GenerateRequest) -> None:
-    """Chạy gen_data.py cho từng label trong request, cập nhật job store theo thời gian thực."""
+    """Gen data for each label, then automatically train BERT (continued) and Qwen (full retrain)."""
     job_output_dir = os.path.join(GEN_OUTPUT_DIR, job_id)
     os.makedirs(job_output_dir, exist_ok=True)
 
     with _jobs_lock:
-        _jobs[job_id]["status"] = "running"
+        _jobs[job_id]["status"] = "generating"
+        _jobs[job_id]["phases"]["gen_data"]["status"] = "running"
 
     output_files = []
-    has_error = False
+    has_gen_error = False
 
+    # ---- Phase 1: Generate data ----
     for lbl in req.labels:
         lang = lbl.language.lower()
-        # gen_data.py writes to: {output_dir}/synthetic_{lang}_{label_lower}.jsonl
         out_file = os.path.join(job_output_dir, f"synthetic_{lang}_{lbl.name.lower()}.jsonl")
 
         with _jobs_lock:
-            _jobs[job_id]["progress"][lbl.name]["status"] = "generating"
+            _jobs[job_id]["phases"]["gen_data"]["progress"][lbl.name]["status"] = "generating"
 
         logger.info("[%s] Generating %d × %s (%s) ...", job_id, req.num_samples, lbl.name, lang)
 
@@ -460,7 +660,6 @@ def _run_generation(job_id: str, req: GenerateRequest) -> None:
                 output_dir=job_output_dir,
             )
 
-            # Count actual lines written (may be < num_samples if some API calls failed)
             if os.path.exists(out_file):
                 with open(out_file, "r", encoding="utf-8") as f:
                     count = sum(1 for line in f if line.strip())
@@ -469,42 +668,83 @@ def _run_generation(job_id: str, req: GenerateRequest) -> None:
 
             output_files.append(out_file)
             with _jobs_lock:
-                _jobs[job_id]["progress"][lbl.name].update({
+                _jobs[job_id]["phases"]["gen_data"]["progress"][lbl.name].update({
                     "status": "done",
                     "generated": count,
                     "output_file": out_file,
                 })
-
             logger.info("[%s] Done: %s → %d samples → %s", job_id, lbl.name, count, out_file)
 
         except Exception as exc:
-            has_error = True
+            has_gen_error = True
             logger.exception("[%s] Error on label '%s': %s", job_id, lbl.name, exc)
             with _jobs_lock:
-                _jobs[job_id]["progress"][lbl.name].update({
+                _jobs[job_id]["phases"]["gen_data"]["progress"][lbl.name].update({
                     "status": "error",
                     "error": str(exc),
                 })
 
-    # Determine final status
     with _jobs_lock:
-        all_failed = all(
+        all_gen_failed = all(
             v["status"] == "error"
-            for v in _jobs[job_id]["progress"].values()
+            for v in _jobs[job_id]["phases"]["gen_data"]["progress"].values()
         )
-        final_status = "failed" if all_failed else ("completed_with_errors" if has_error else "completed")
-        _jobs[job_id]["status"] = final_status
-        _jobs[job_id]["output_files"] = output_files
-        if output_files:
-            _jobs[job_id]["next_step"] = (
-                f"Gen data xong. Bước tiếp theo:\n"
-                f"1. Merge các file mới vào train_final_85_rich_desc.jsonl\n"
-                f"2. Chạy lại pipeline với run_id mới, --train-file trỏ tới file đã merge, "
-                f"--open-labels (retrain trên nền best model '{_BEST_RUN_ID}')\n"
-                f"Files sinh ra: {output_files}"
-            )
 
-    logger.info("[%s] Job %s. Files: %s", job_id, final_status, output_files)
+    if all_gen_failed:
+        with _jobs_lock:
+            _jobs[job_id]["status"] = "failed"
+            _jobs[job_id]["phases"]["gen_data"]["status"] = "error"
+            _jobs[job_id]["phases"]["bert_training"]["status"] = "skipped"
+            _jobs[job_id]["phases"]["qwen_training"]["status"] = "skipped"
+        logger.error("[%s] All gen failed — skipping training.", job_id)
+        return
+
+    with _jobs_lock:
+        _jobs[job_id]["phases"]["gen_data"]["status"] = "done_with_errors" if has_gen_error else "done"
+        _jobs[job_id]["output_files"] = output_files
+
+    if _SKIP_TRAINING or not output_files:
+        with _jobs_lock:
+            _jobs[job_id]["status"] = "completed_with_errors" if has_gen_error else "completed"
+            _jobs[job_id]["phases"]["bert_training"]["status"] = "skipped"
+            _jobs[job_id]["phases"]["qwen_training"]["status"] = "skipped"
+            _jobs[job_id]["next_step"] = (
+                f"Gen data xong (training bị tắt). Files sinh ra: {output_files}"
+            )
+        return
+
+    # ---- Phase 2: BERT continued training ----
+    new_run_dir = str(_PROJECT_ROOT / "output" / "runs" / f"{_BEST_RUN_ID}_add_{job_id[:6]}")
+    os.makedirs(new_run_dir, exist_ok=True)
+    best_run_dir = str(_PROJECT_ROOT / "output" / "runs" / _BEST_RUN_ID)
+
+    with _jobs_lock:
+        _jobs[job_id]["status"] = "bert_training"
+        _jobs[job_id]["new_run_dir"] = new_run_dir
+
+    bert_ok = _run_bert_training(job_id, output_files, best_run_dir, new_run_dir)
+
+    # ---- Phase 3: Qwen training (old + gen data) ----
+    with _jobs_lock:
+        _jobs[job_id]["status"] = "qwen_training"
+
+    qwen_ok = _run_qwen_training(job_id, output_files, new_run_dir)
+
+    # ---- Final status ----
+    with _jobs_lock:
+        all_ok = bert_ok and qwen_ok and not has_gen_error
+        any_ok = bert_ok or qwen_ok
+        final_status = "completed" if all_ok else ("completed_with_errors" if any_ok else "failed")
+        _jobs[job_id]["status"] = final_status
+        _jobs[job_id]["next_step"] = (
+            f"Training {'completed' if all_ok else 'done with errors'}. "
+            f"New models in: {new_run_dir}\n"
+            f"NEXT: Verify model quality manually, then merge gen data into "
+            f"the original train file if results are satisfactory.\n"
+            f"Generated files: {output_files}"
+        )
+
+    logger.info("[%s] Job %s. New run dir: %s", job_id, final_status, new_run_dir)
 
 
 # ---------------------------------------------------------------------------
@@ -521,9 +761,44 @@ if __name__ == "__main__":
         help=(
             "Run ID of the current best model. "
             "Label similarity checks are made against this run's training labels. "
-            "Generated data will be intended for retraining this model. "
             "(default: open_cross_rich_v2)"
         ),
+    )
+    parser.add_argument(
+        "--original-train-file",
+        default="",
+        help=(
+            "Path to the original training JSONL used for Qwen combined training. "
+            "Example: data/train/train_final_85_rich_desc.jsonl. "
+            "Relative paths are resolved from the project root. "
+            "If omitted, Qwen trains on generated data only."
+        ),
+    )
+    parser.add_argument(
+        "--test-file",
+        default="",
+        help=(
+            "Path to test/val JSONL for Qwen validation. "
+            "Example: data/test/test_final_15_rich_desc.jsonl. "
+            "If omitted, 5%% of combined train is split as val."
+        ),
+    )
+    parser.add_argument(
+        "--qwen-max-samples",
+        type=int,
+        default=0,
+        help="Max samples for Qwen SFT training (0 = use all). Default: 0",
+    )
+    parser.add_argument(
+        "--qwen-epochs",
+        type=int,
+        default=3,
+        help="Number of SFT epochs for Qwen fine-tuning. Default: 3",
+    )
+    parser.add_argument(
+        "--skip-training",
+        action="store_true",
+        help="Skip BERT and Qwen training after gen data (gen-only mode).",
     )
     args = parser.parse_args()
 
@@ -531,8 +806,25 @@ if __name__ == "__main__":
     os.environ["NO_PROXY"] = os.environ.get("NO_PROXY", "127.0.0.1,localhost,0.0.0.0")
     os.environ["no_proxy"] = os.environ.get("no_proxy", "127.0.0.1,localhost,0.0.0.0")
 
-    # Load model label registry from best run's training data
+    # Set training config globals
     _BEST_RUN_ID = args.best_run_id
+
+    global _ORIGINAL_TRAIN_FILE, _TEST_FILE, _QWEN_MAX_SAMPLES, _QWEN_EPOCHS, _SKIP_TRAINING
+    _ORIGINAL_TRAIN_FILE = (
+        str(_PROJECT_ROOT / args.original_train_file)
+        if args.original_train_file
+        else ""
+    )
+    _TEST_FILE = (
+        str(_PROJECT_ROOT / args.test_file)
+        if args.test_file
+        else ""
+    )
+    _QWEN_MAX_SAMPLES = args.qwen_max_samples
+    _QWEN_EPOCHS = args.qwen_epochs
+    _SKIP_TRAINING = args.skip_training
+
+    # Load model label registry from best run's training data
     _MODEL_LABEL_REGISTRY = _load_model_registry(_BEST_RUN_ID)
     if not _MODEL_LABEL_REGISTRY:
         logger.warning(
