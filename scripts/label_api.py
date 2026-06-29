@@ -87,6 +87,7 @@ _TEST_FILE: str = ""              # --test-file (Qwen val)
 _QWEN_MAX_SAMPLES: int = 0       # --qwen-max-samples (0 = all)
 _QWEN_EPOCHS: int = 3            # --qwen-epochs
 _SKIP_TRAINING: bool = False     # --skip-training (gen-only mode)
+_SKIP_QWEN_TRAIN: bool = False   # --skip-qwen-train (BERT only, reuse existing Qwen adapter)
 
 
 def _load_model_registry(run_id: str, max_scan_lines: int = 10_000) -> Dict[str, str]:
@@ -725,10 +726,15 @@ def _run_generation(job_id: str, req: GenerateRequest) -> None:
     bert_ok = _run_bert_training(job_id, output_files, best_run_dir, new_run_dir)
 
     # ---- Phase 3: Qwen training (old + gen data) ----
-    with _jobs_lock:
-        _jobs[job_id]["status"] = "qwen_training"
-
-    qwen_ok = _run_qwen_training(job_id, output_files, new_run_dir)
+    if _SKIP_QWEN_TRAIN:
+        logger.info("[%s] --skip-qwen-train: reusing existing Qwen adapter from %s.", job_id, _BEST_RUN_ID)
+        with _jobs_lock:
+            _jobs[job_id]["phases"]["qwen_training"]["status"] = "skipped"
+        qwen_ok = True  # not a failure — intentionally skipped
+    else:
+        with _jobs_lock:
+            _jobs[job_id]["status"] = "qwen_training"
+        qwen_ok = _run_qwen_training(job_id, output_files, new_run_dir)
 
     # ---- Final status ----
     with _jobs_lock:
@@ -800,6 +806,17 @@ if __name__ == "__main__":
         action="store_true",
         help="Skip BERT and Qwen training after gen data (gen-only mode).",
     )
+    parser.add_argument(
+        "--skip-qwen-train",
+        action="store_true",
+        help=(
+            "Skip Qwen retraining after gen data — only update BERT classifier. "
+            "The existing Qwen adapter is reused as-is; it will handle new labels "
+            "zero-shot via label descriptions in the prompt. "
+            "Saves ~2-4h of training. Recommended when new labels are semantically "
+            "distinct and have clear descriptions."
+        ),
+    )
     args = parser.parse_args()
 
     # Bypass proxy for local vLLM calls
@@ -809,7 +826,7 @@ if __name__ == "__main__":
     # Set training config globals
     _BEST_RUN_ID = args.best_run_id
 
-    global _ORIGINAL_TRAIN_FILE, _TEST_FILE, _QWEN_MAX_SAMPLES, _QWEN_EPOCHS, _SKIP_TRAINING
+    global _ORIGINAL_TRAIN_FILE, _TEST_FILE, _QWEN_MAX_SAMPLES, _QWEN_EPOCHS, _SKIP_TRAINING, _SKIP_QWEN_TRAIN
     _ORIGINAL_TRAIN_FILE = (
         str(_PROJECT_ROOT / args.original_train_file)
         if args.original_train_file
@@ -823,6 +840,7 @@ if __name__ == "__main__":
     _QWEN_MAX_SAMPLES = args.qwen_max_samples
     _QWEN_EPOCHS = args.qwen_epochs
     _SKIP_TRAINING = args.skip_training
+    _SKIP_QWEN_TRAIN = args.skip_qwen_train
 
     # Load model label registry from best run's training data
     _MODEL_LABEL_REGISTRY = _load_model_registry(_BEST_RUN_ID)
