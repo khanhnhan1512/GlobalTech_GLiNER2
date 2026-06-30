@@ -11,7 +11,7 @@ Steps:
 
 Outputs
 -------
-  output/train_merged.jsonl      - ready for GLiNER2Trainer
+  output/train_merged.jsonl      - ready for Qwen SFT training
   output/normalize_audit.jsonl   - one JSON object per source example with
                                    mapping decisions and any UNKNOWN labels
 """
@@ -210,7 +210,7 @@ def _to_canonical_format(example: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
     Handles two source formats:
     - Canonical: {"input": "...", "output": {"entities": {...}, ...}}
-    - Flat text: {"text": "...", "entities": {...}, ...}  (GLiNER-style)
+    - Flat text: {"text": "...", "entities": {...}, ...}  (flat format)
 
     Returns None when the record cannot be recognised (caller should skip/drop).
     """

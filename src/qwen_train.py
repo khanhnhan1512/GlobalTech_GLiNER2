@@ -384,6 +384,7 @@ def _make_grad_guarded_trainer(base_cls, max_consecutive_skips: int = 30):
     NaNs — which clipping turns into NaN, not 0 — need skipping here).
     """
     import torch as _torch
+    import types as _types
 
     class _GradGuardedTrainer(base_cls):  # type: ignore[valid-type, misc]
         _gg_total_skips = 0
@@ -395,7 +396,12 @@ def _make_grad_guarded_trainer(base_cls, max_consecutive_skips: int = 30):
             orig_step = inner.step
             trainer = self
 
-            def _guarded_step(*args, **kwargs):
+            # Accept _self (the optimizer instance) as first arg so that
+            # types.MethodType makes this a proper bound method.  PyTorch 2.6+
+            # patch_track_step_called requires step.__func__ to exist (it wraps
+            # bound methods); plain closures lack __func__ and crash on scheduler
+            # creation.  _self is unused — inner from the closure is authoritative.
+            def _guarded_step(_self, *args, **kwargs):
                 bad = False
                 for group in inner.param_groups:
                     for p in group["params"]:
@@ -427,7 +433,8 @@ def _make_grad_guarded_trainer(base_cls, max_consecutive_skips: int = 30):
                 trainer._gg_consec_skips = 0
                 return orig_step(*args, **kwargs)
 
-            inner.step = _guarded_step
+            # Bind as method so step.__func__ exists (required by PyTorch 2.6+).
+            inner.step = _types.MethodType(_guarded_step, inner)
             return optimizer
 
     _GradGuardedTrainer.__name__ = f"GradGuarded{base_cls.__name__}"

@@ -1,15 +1,14 @@
 """
-evaluate.py - Multi-threshold Precision / Recall / F1 evaluation for GLiNER2.
+evaluate.py - Multi-threshold Precision / Recall / F1 evaluation for NER backends.
 
 Design decisions
 ----------------
 - Gold entities are loaded from the JSONL "output.entities" field.
-- Predicted entities come from GLiNER2.batch_extract_entities().
+- Predicted entities come from backend.batch_extract_entities().
 - Matching is EXACT SPAN (case-insensitive text + exact entity_type).
 - A grid of thresholds is swept; the threshold that maximises micro-F1 is
   reported as the "best" threshold alongside per-entity-type breakdown.
-- Negative examples (empty gold entities) are included — they correctly
-  generate zero TP predictions.
+- Negative examples (empty gold entities) are included.
 - Results are serialised to JSON for later report generation.
 """
 
@@ -403,7 +402,7 @@ def evaluate(
 
     Parameters
     ----------
-    model       : loaded GLiNER2 instance
+    model       : NERBackend instance (Qwen, LLM, etc.)
     data_path   : path to gold JSONL file
     entity_types: list of label name strings (used for scoring)
     thresholds  : list of threshold floats to sweep
@@ -424,10 +423,7 @@ def evaluate(
     texts = [ex["input"] for ex in gold_examples]
     gold_sets = [ex["gold_entities"] for ex in gold_examples]
 
-    # When a schema is provided, pass the {label: description} dict directly to the model.
-    # GLiNER2's batch_extract_entities accepts Dict[str, str] natively: it uses the
-    # description for span conditioning (matching training signal) but outputs the
-    # label name as the entity type key — so no post-hoc remapping is needed.
+    # When a schema is provided, pass the {label: description} dict to the model.
     if schema:
         inference_input = schema   # Dict[str, str]: {LABEL_NAME: description}
         logger.info(
@@ -520,7 +516,7 @@ def print_evaluation_summary(result: EvaluationResult) -> None:
     print(f"{'Threshold':>10} {'micro-P':>8} {'micro-R':>8} {'micro-F1':>9} {'macro-F1':>9}")
     print("-" * 50)
     for r in result.all_threshold_results:
-        marker = " ◄ best" if r.threshold == result.best_threshold else ""
+        marker = " << best" if r.threshold == result.best_threshold else ""
         print(
             f"{r.threshold:>10.2f} {r.micro_precision:>8.3f} {r.micro_recall:>8.3f} "
             f"{r.micro_f1:>9.3f} {r.macro_f1:>9.3f}{marker}"

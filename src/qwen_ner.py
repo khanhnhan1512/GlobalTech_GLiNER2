@@ -2,8 +2,7 @@
 qwen_ner.py - QwenNERBackend: local generative NER via a fine-tuned Qwen2.5 model.
 
 Loads a base Qwen2.5 model with a LoRA adapter (saved by qwen_train.py) and
-implements the NERBackend interface so it slots into the same evaluation
-pipeline as GLiNER2Backend and LLMNERClient without any changes to evaluate.py.
+implements the NERBackend interface so it slots into evaluate.py unchanged.
 
 Inference strategy
 ------------------

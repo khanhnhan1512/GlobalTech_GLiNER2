@@ -15,7 +15,7 @@ Auxiliary:
 
 Run:
   conda activate ner-pipeline
-  cd /data/ctv-nhan/GlobalTech_GLiNER2
+  cd /data/ctv-nhan/My_GLiNER2
   export NO_PROXY=127.0.0.1,localhost,0.0.0.0
   export no_proxy=127.0.0.1,localhost,0.0.0.0
   python scripts/label_api.py --port 9000
@@ -67,8 +67,7 @@ BATCH_SIZE = 10
 GEN_SECONDS_PER_BATCH = 6.0
 
 # Training estimates (rough, to be calibrated on real hardware)
-TRAIN_GLINER_HOURS_ESTIMATE = "2–4"
-TRAIN_QWEN_HOURS_ESTIMATE   = "2–4"
+TRAIN_QWEN_HOURS_ESTIMATE = "2–4"
 ORIGINAL_TRAIN_SIZE         = 267_000  # approximate size of train_final_85_rich_desc.jsonl
 
 # ---------------------------------------------------------------------------
@@ -397,7 +396,6 @@ def _train_estimate(num_new_samples: int) -> dict:
         "total_data_size": total_data,
         "original_data_size": ORIGINAL_TRAIN_SIZE,
         "new_samples": num_new_samples,
-        "gliner2_estimated_hours": TRAIN_GLINER_HOURS_ESTIMATE,
         "qwen_estimated_hours": TRAIN_QWEN_HOURS_ESTIMATE,
         "note": (
             "Ước tính thô — cần calibrate trên server thực tế. "

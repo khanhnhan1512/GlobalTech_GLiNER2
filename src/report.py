@@ -379,7 +379,7 @@ def _section_recommendations(
 
 def _footer() -> str:
     return """---
-*Báo cáo được tạo tự động bởi pipeline GLiNER2 Vietnamese NER.*
+*Báo cáo được tạo tự động bởi BERT→Qwen Vietnamese NER pipeline.*
 """
 
 
@@ -391,8 +391,8 @@ def _count_train_freq(train_path: Optional[str]) -> Dict[str, int]:
     """Count entity-type occurrences in a .jsonl training file.
 
     Supports two formats:
-    - GLiNER2 span format: {"entities": [{"label": "PERSON", ...}, ...]}
-    - Qwen SFT format:     {"output": {"entities": {"PERSON": ["span1", ...], ...}}}
+    - Span format:     {"entities": [{"label": "PERSON", ...}, ...]}
+    - Qwen SFT format: {"output": {"entities": {"PERSON": ["span1", ...], ...}}}
 
     Returns a dict mapping entity_type → number of entity spans (not examples).
     Returns empty dict if train_path is None or file doesn't exist.
@@ -415,7 +415,7 @@ def _count_train_freq(train_path: Optional[str]) -> Dict[str, int]:
                 for label, spans in qwen_ents.items():
                     freq[label] = freq.get(label, 0) + (len(spans) if isinstance(spans, list) else 1)
             else:
-                # GLiNER2 format: entities is a list of dicts with "label" key
+                # Span format: entities is a list of dicts with "label" key
                 for ent in obj.get("entities", []):
                     label = ent.get("label", "")
                     if label:

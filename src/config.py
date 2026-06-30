@@ -27,11 +27,7 @@ TRAIN_SYNTHETIC_PATHS: List[str] = []
 # To add pre-merged or synthetic training files, append paths here, e.g.:
 # TRAIN_SYNTHETIC_PATHS = [os.path.join(DATA_DIR, "train", "train_synthetic_1.jsonl")]
 
-# Shared output paths (not tied to any specific run)
-PHASE1_RESULTS_PATH = os.path.join(OUTPUT_DIR, "phase1_results.json")
-
 # Per-run paths are derived dynamically inside PipelineConfig based on run_id.
-# The constants below are kept only as fallback references; prefer cfg.run_dir.
 RUNS_DIR = os.path.join(OUTPUT_DIR, "runs")
 
 # ---------------------------------------------------------------------------
@@ -53,7 +49,7 @@ CANONICAL_LABELS: List[str] = [
     "TRANSPORTATION",
 ]
 
-# Human-readable English descriptions (used as GLiNER2 schema hints).
+# Human-readable English descriptions for each label.
 STANDARD_DESCRIPTIONS: Dict[str, str] = {
     "PERSON": "Name of a person, individual, or human being",
     "ORGANIZATION": "Name of a company, institution, agency, or official body",
@@ -314,57 +310,13 @@ class PipelineConfig:
     run_id: str = field(
         default_factory=lambda: datetime.datetime.now().strftime("run_%Y%m%d_%H%M")
     )
-    """Unique ID for this run. Determines the isolated output subdirectory.
-
-    Default: auto-generated timestamp (e.g. 'run_20260308_1113').
-    Override via CLI: --run-id my_experiment_v1
-    """
-
-    # --- Model ---
-    model_name: str = "fastino/gliner2-base-v1"
-    """HuggingFace repo or local directory for the base GLiNER2 model."""
-
-    # --- Inference ---
-    eval_thresholds: List[float] = field(
-        default_factory=lambda: [0.3, 0.4, 0.5, 0.6, 0.7]
-    )
-    """Grid of confidence thresholds to sweep during evaluation."""
-
-    batch_size_inference: int = 4
-    """Batch size for batch_extract_entities calls."""
-
-    # --- Training ---
-    use_lora: bool = True
-    lora_r: int = 16
-    lora_alpha: float = 32.0
-    lora_dropout: float = 0.05
-    lora_target_modules: List[str] = field(
-        default_factory=lambda: [
-            "encoder", "span_rep", "classifier", "count_embed", "count_pred"
-        ]
-    )
-    save_adapter_only: bool = True
-
-    num_epochs: int = 2
-    batch_size_train: int = 2
-    encoder_lr: float = 1e-5
-    task_lr: float = 5e-4
-    fp16: bool = False
-    warmup_ratio: float = 0.1
-    scheduler_type: str = "linear"
-    eval_strategy: str = "steps"
-    early_stopping: bool = True
-    early_stopping_patience: int = 3
+    """Unique ID for this run. Determines the isolated output subdirectory."""
 
     # --- Data split ---
     val_ratio: float = 0.15
     """Fraction of merged train set held out for trainer validation."""
 
     random_seed: int = 42
-
-    # --- Report ---
-    report_title: str = "Báo cáo Đánh giá Mô hình GLiNER2 trên Tập Dữ liệu Tiếng Việt"
-    author: str = "Pipeline Tự động"
 
     # --- Open label mode ---
     open_label_mode: bool = False
@@ -400,16 +352,7 @@ class PipelineConfig:
     CLI: --label-strategy frequency
     """
 
-    # --- Encoder override (Approach A) ---
-    encoder_override: str = ""
-    """Override the encoder model inside GLiNER2
-    (e.g. 'FacebookAI/xlm-roberta-base', 'FacebookAI/xlm-roberta-large').
-    When set, builds GLiNER2 from scratch with this encoder and randomly
-    initialised heads — fine-tuning is required.
-    Leave empty to use the standard GLiNER2 checkpoint.
-    """
-
-    # --- Qwen local fine-tuned NER (Approach C) ---
+    # --- Qwen fine-tuned NER ---
     qwen_enabled: bool = False
     """Enable Qwen fine-tuned NER evaluation."""
 
@@ -541,30 +484,22 @@ class PipelineConfig:
     llm_temperature: float = 0.0
     """Sampling temperature for LLM NER (0.0 = deterministic)."""
 
-    # --- Shared paths (same across all runs) ---
+    # --- Shared paths ---
     test_path: str = TEST_COMPANY_PATH
     train_company_path: str = TRAIN_COMPANY_PATH
     train_synthetic_paths: List[str] = field(
         default_factory=lambda: list(TRAIN_SYNTHETIC_PATHS)
     )
-    phase1_results_path: str = PHASE1_RESULTS_PATH
     output_dir: str = OUTPUT_DIR
 
     # --- Per-run paths (auto-derived from run_dir in __post_init__) ---
-    # Leave as empty string to use the auto-derived value under run_dir.
-    # Set explicitly to override the derived path with a custom location.
     merged_train_path: str = ""
     normalize_audit_path: str = ""
-    phase3_results_path: str = ""
-    phase3_csv_path: str = ""
     phase1b_llm_results_path: str = ""
     phase_qwen_results_path: str = ""
     phase_qwen_csv_path: str = ""
     comparison_report_path: str = ""
     qwen_adapter_dir: str = ""
-    report_path: str = ""
-    finetuned_model_dir: str = ""
-    lora_adapter_dir: str = ""
 
     # -----------------------------------------------------------------------
     # Computed helpers
@@ -582,10 +517,6 @@ class PipelineConfig:
             self.merged_train_path = os.path.join(rd, "train_merged.jsonl")
         if not self.normalize_audit_path:
             self.normalize_audit_path = os.path.join(rd, "normalize_audit.jsonl")
-        if not self.phase3_results_path:
-            self.phase3_results_path = os.path.join(rd, "phase3_results.json")
-        if not self.phase3_csv_path:
-            self.phase3_csv_path = os.path.join(rd, "phase3_results.csv")
         if not self.phase1b_llm_results_path:
             self.phase1b_llm_results_path = os.path.join(rd, "phase1b_llm_results.json")
         if not self.phase_qwen_results_path:
@@ -596,12 +527,6 @@ class PipelineConfig:
             self.qwen_adapter_dir = os.path.join(rd, "qwen_adapter")
         if not self.comparison_report_path:
             self.comparison_report_path = os.path.join(rd, "comparison_report.md")
-        if not self.report_path:
-            self.report_path = os.path.join(rd, "report_vi.md")
-        if not self.finetuned_model_dir:
-            self.finetuned_model_dir = os.path.join(rd, "finetuned_model")
-        if not self.lora_adapter_dir:
-            self.lora_adapter_dir = os.path.join(rd, "lora_adapter")
 
     def ensure_output_dirs(self) -> None:
         """Create all output directories for this run if they do not exist."""
@@ -609,7 +534,5 @@ class PipelineConfig:
             self.output_dir,
             os.path.join(self.output_dir, "runs"),
             self.run_dir,
-            self.finetuned_model_dir,
-            self.lora_adapter_dir,
         ]:
             os.makedirs(path, exist_ok=True)
