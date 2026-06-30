@@ -273,6 +273,12 @@ class QwenNERBackend(NERBackend):
         total_batches = (total + batch_size - 1) // batch_size
         log_every = max(1, total_batches // 100)  # log ~every 1%
 
+        import torch as _torch
+        _cuda_available = _torch.cuda.is_available()
+        # Release CUDA allocator caches periodically to prevent CUDACachingAllocator
+        # free_block corruption on long inference runs (typically > 3000 batches).
+        _CACHE_CLEAR_INTERVAL = 100
+
         results = []
         for batch_idx, i in enumerate(range(0, total, batch_size)):
             batch_texts = texts[i : i + batch_size]
@@ -284,6 +290,9 @@ class QwenNERBackend(NERBackend):
             batch_results = self._run_batch(batch_texts, entity_types, batch_labels)
             results.extend(batch_results)
             logger.debug("Batch %d/%d done (%d results)", batch_idx + 1, total_batches, len(batch_results))
+
+            if _cuda_available and batch_idx > 0 and batch_idx % _CACHE_CLEAR_INTERVAL == 0:
+                _torch.cuda.empty_cache()
 
             if batch_idx % log_every == 0 or batch_idx == total_batches - 1:
                 done = min(i + batch_size, total)
