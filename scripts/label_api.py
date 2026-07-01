@@ -884,10 +884,11 @@ if __name__ == "__main__":
     os.environ["NO_PROXY"] = os.environ.get("NO_PROXY", "127.0.0.1,localhost,0.0.0.0")
     os.environ["no_proxy"] = os.environ.get("no_proxy", "127.0.0.1,localhost,0.0.0.0")
 
-    # Set training config globals
+    # Set training config globals. This block runs at module scope, so plain
+    # assignment already rebinds the module-level names — no `global` needed (and
+    # a `global` here is a SyntaxError because the names are annotated above).
     _BEST_RUN_ID = args.best_run_id
 
-    global _ORIGINAL_TRAIN_FILE, _TEST_FILE, _QWEN_MAX_SAMPLES, _QWEN_EPOCHS, _SKIP_TRAINING, _SKIP_QWEN_TRAIN
     _ORIGINAL_TRAIN_FILE = (
         str(_PROJECT_ROOT / args.original_train_file)
         if args.original_train_file
