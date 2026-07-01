@@ -459,25 +459,6 @@ class PipelineConfig:
     CLI: --qwen-constrained-decoding
     """
 
-    # --- LLM NER (Approach B) ---
-    llm_enabled: bool = False
-    """Enable LLM-based NER evaluation (Phase 1b)."""
-
-    llm_model: str = "qwen/qwen3-30b-a3b-instruct-2507"
-    """OpenRouter / OpenAI-compatible model identifier."""
-
-    llm_base_url: str = "https://openrouter.ai/api/v1"
-    """API base URL for the LLM backend."""
-
-    llm_api_key_env: str = "OPENROUTER_API_KEY"
-    """Environment variable name containing the API key."""
-
-    llm_concurrency: int = 10
-    """Max concurrent API requests for LLM NER."""
-
-    llm_temperature: float = 0.0
-    """Sampling temperature for LLM NER (0.0 = deterministic)."""
-
     # --- Shared paths ---
     test_path: str = TEST_COMPANY_PATH
     train_company_path: str = TRAIN_COMPANY_PATH
@@ -489,7 +470,6 @@ class PipelineConfig:
     # --- Per-run paths (auto-derived from run_dir in __post_init__) ---
     merged_train_path: str = ""
     normalize_audit_path: str = ""
-    phase1b_llm_results_path: str = ""
     phase_qwen_results_path: str = ""
     phase_qwen_csv_path: str = ""
     comparison_report_path: str = ""
@@ -511,8 +491,6 @@ class PipelineConfig:
             self.merged_train_path = os.path.join(rd, "train_merged.jsonl")
         if not self.normalize_audit_path:
             self.normalize_audit_path = os.path.join(rd, "normalize_audit.jsonl")
-        if not self.phase1b_llm_results_path:
-            self.phase1b_llm_results_path = os.path.join(rd, "phase1b_llm_results.json")
         if not self.phase_qwen_results_path:
             self.phase_qwen_results_path = os.path.join(rd, "phase_qwen_results.json")
         if not self.phase_qwen_csv_path:

@@ -56,12 +56,11 @@ pip install -r requirements.txt
 ```bash
 cd src
 
-# Full pipeline: normalise data → train BERT → train Qwen → eval
+# Full pipeline: split data → train BERT → train Qwen → eval
 python run_pipeline.py --qwen-only \
     --train-file ../data/train/train_final_85_rich_desc.jsonl \
     --test-file  ../data/test/test_final_15_rich_desc.jsonl \
     --label-strategy bert \
-    --open-labels \
     --run-id my_run_v1
 
 # Smoke test (500 train samples, 100 test samples, 1 epoch — ~35 min)
@@ -88,17 +87,16 @@ GlobalTech_GLiNER2/
 │
 ├── src/                          # Core pipeline logic
 │   ├── run_pipeline.py           # Entry point — CLI orchestrator
-│   ├── config.py                 # All config: label map, PipelineConfig dataclass
+│   ├── config.py                 # All config, PipelineConfig dataclass
 │   ├── bert_label_classifier.py  # BERT router: train + inference
 │   ├── label_store.py            # FrequencyLabelSelector + LabelVectorStore (FAISS)
 │   ├── qwen_train.py             # QLoRA SFT fine-tuning
 │   ├── qwen_ner.py               # QwenNERBackend: inference with adapter
 │   ├── qwen_prompt.py            # Single source of truth for prompt format
-│   ├── data_normalize.py         # Normalise + merge + train/val split
+│   ├── data_normalize.py         # Load + shuffle + train/val split
 │   ├── evaluate.py               # P/R/F1 computation
 │   ├── report.py                 # CSV report generation
 │   ├── model_factory.py          # Factory for loading BERT/Qwen backends
-│   ├── llm_ner.py                # LLMNERClient (OpenRouter API, for comparison)
 │   └── ner_backend.py            # Abstract base class NERBackend
 │
 ├── scripts/
@@ -113,7 +111,8 @@ GlobalTech_GLiNER2/
 ├── output/
 │   └── runs/
 │       └── <run_id>/             # Each run has its own directory — no overwrites
-│           ├── train_merged.jsonl
+│           ├── train_merged_train_split.jsonl
+│           ├── train_merged_val_split.jsonl
 │           ├── qwen_adapter/best/
 │           ├── phase_qwen_results.json
 │           └── phase_qwen_results.csv
@@ -128,10 +127,10 @@ GlobalTech_GLiNER2/
 
 | Phase | Description | Time (RTX 3070) |
 |---|---|---|
-| **Phase 2** | Normalise labels + merge train files + split train/val | ~30s on 313k samples |
-| **Phase B** | Train BERT label classifier (XLM-R multi-label) | ~2–4h on full data |
-| **Phase Q1** | Qwen QLoRA SFT (4-bit NF4) | ~6–12h/epoch on full data |
-| **Phase Q2** | Qwen eval on test set | ~30–60 min on 55k samples |
+| **Phase 1** | Load train data + shuffle + split train/val | ~10s on 313k samples |
+| **Phase 2** | Train BERT label classifier (XLM-R multi-label) | ~2–4h on full data |
+| **Phase 3** | Qwen QLoRA SFT (4-bit NF4) | ~6–12h/epoch on full data |
+| **Phase 4** | Qwen eval on test set | ~30–60 min on 55k samples |
 
 ### All CLI Flags
 
@@ -139,16 +138,14 @@ GlobalTech_GLiNER2/
 python src/run_pipeline.py [OPTIONS]
 
 # --- Run modes ---
-  --qwen-only           Full pipeline (Phase 2 + BERT + Qwen train + eval)
+  --qwen-only           Full pipeline (Phase 1+2+3+4)
   --qwen-eval-only      Eval existing adapter only, skip training
-  --llm-only            Run LLM comparison via OpenRouter
   --compare a.json b.json   Generate comparison report from multiple result files
 
 # --- Data ---
   --run-id NAME         Run name (default: run_YYYYMMDD_HHMM)
   --train-file PATH     Primary training JSONL (overrides default)
   --test-file  PATH     Test/evaluation JSONL
-  --open-labels         Derive entity types from data instead of fixed CANONICAL_LABELS
 
 # --- Label strategy ---
   --label-strategy bert|frequency|faiss    (default: faiss)
@@ -181,10 +178,17 @@ Each JSONL line is one example:
 ```json
 {
   "input": "Ông Nguyễn Văn A, Giám đốc Công ty TNHH XYZ tại Hà Nội, cho biết...",
-  "output": "[{\"text\": \"Nguyễn Văn A\", \"label\": \"PER\"}, {\"text\": \"Giám đốc\", \"label\": \"POSITION\"}, {\"text\": \"Công ty TNHH XYZ\", \"label\": \"ORG\"}, {\"text\": \"Hà Nội\", \"label\": \"LOC\"}]",
-  "entity_descriptions": {
-    "PER": "Tên người, nhân vật cụ thể (Person)",
-    "ORG": "Tổ chức, công ty, đảng phái, cơ quan, hiệp hội (Organization)"
+  "output": {
+    "entities": {
+      "PER": ["Nguyễn Văn A"],
+      "POSITION": ["Giám đốc"],
+      "ORG": ["Công ty TNHH XYZ"],
+      "LOC": ["Hà Nội"]
+    },
+    "entity_descriptions": {
+      "PER": "Tên người, nhân vật cụ thể (Person)",
+      "ORG": "Tổ chức, công ty, đảng phái, cơ quan, hiệp hội (Organization)"
+    }
   }
 }
 ```
@@ -256,10 +260,16 @@ python scripts/label_api.py --port 9000
 ```
 
 **Flow:**
-1. `POST /labels/check` — check whether the new label duplicates an existing one
+1. `POST /labels/check` — check whether the new label is similar to existing ones (fuzzy match against the actual labels in the training set)
 2. `POST /labels/generate` — generate new training data for that label (calls Qwen/vLLM)
 3. `GET /jobs/{job_id}` — poll job progress
 4. After data generation completes → automatically triggers BERT continued training + Qwen SFT retrain
+
+By default the API loads its label registry from `data/train/train_final_85_rich_desc.jsonl`. To use a different file:
+```bash
+python scripts/label_api.py --port 9000 \
+    --original-train-file data/train/train_combined.jsonl
+```
 
 ---
 
@@ -275,12 +285,15 @@ Smaller models (`0.5B`, `1.5B`) run on 8 GB VRAM with QLoRA. Models `3B`+ requir
 
 ### Add training data
 
-Append a JSONL path to `TRAIN_SYNTHETIC_PATHS` in [src/config.py](src/config.py):
+Concatenate the new JSONL into the primary train file and pass it via `--train-file`:
 
-```python
-TRAIN_SYNTHETIC_PATHS = [
-    os.path.join(DATA_DIR, "train", "train_new_domain.jsonl"),
-]
+```bash
+cat data/train/train_final_85_rich_desc.jsonl data/train/train_new_domain.jsonl \
+    > data/train/train_combined.jsonl
+
+python src/run_pipeline.py --qwen-only \
+    --train-file data/train/train_combined.jsonl \
+    --run-id my_run_v2
 ```
 
 ### Change the number of BERT candidate labels

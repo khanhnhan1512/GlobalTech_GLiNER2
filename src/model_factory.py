@@ -1,41 +1,17 @@
 """
 model_factory.py - Model loading for the BERT→Qwen NER pipeline.
-
-Provides loaders for:
-  1. Qwen fine-tuned NER backend (local adapter + BertLabelClassifier)
-  2. LLM NER client (OpenRouter / any OpenAI-compatible API)
 """
 
 from __future__ import annotations
 
 import logging
 import os
-from typing import Any, Dict, Optional, TYPE_CHECKING
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from config import PipelineConfig
 
 logger = logging.getLogger(__name__)
-
-
-def load_llm_backend(
-    cfg: "PipelineConfig",
-    descriptions: Optional[Dict[str, str]] = None,
-) -> "LLMNERClient":
-    """Load LLM NER backend from config."""
-    from llm_ner import LLMNERClient
-
-    logger.info("Loading LLM NER backend: %s", cfg.llm_model)
-    client = LLMNERClient(
-        model=cfg.llm_model,
-        base_url=cfg.llm_base_url,
-        api_key_env=cfg.llm_api_key_env,
-        max_concurrent=cfg.llm_concurrency,
-        temperature=cfg.llm_temperature,
-        descriptions=descriptions,
-    )
-    logger.info("LLM NER backend loaded: %s", cfg.llm_model)
-    return client
 
 
 def load_qwen_backend(cfg: "PipelineConfig") -> "QwenNERBackend":

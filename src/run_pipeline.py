@@ -2,10 +2,10 @@
 run_pipeline.py - BERT→Qwen NER pipeline orchestration.
 
 Pipeline flow (default):
-  Phase 2  : Data normalisation + merge + train/val split
-  Phase B  : BERT label classifier training (or FAISS/frequency store)
-  Phase Q1 : Qwen SFT fine-tuning (QLoRA)
-  Phase Q2 : Qwen evaluation on test set → JSON + CSV results
+  Phase 1  : Train/val split
+  Phase 2  : BERT label classifier training (or FAISS/frequency store)
+  Phase 3  : Qwen SFT fine-tuning (QLoRA)
+  Phase 4  : Qwen evaluation on test set → JSON + CSV results
 
 Usage
 -----
@@ -14,9 +14,6 @@ Usage
 
   # Evaluate existing adapter only
   python run_pipeline.py --qwen-eval-only --run-id my_run
-
-  # LLM comparison via OpenRouter
-  python run_pipeline.py --llm-only
 
   # Generate comparison report from multiple result JSONs
   python run_pipeline.py --compare path1.json path2.json
@@ -72,7 +69,7 @@ from config import PipelineConfig  # noqa: E402
 from evaluate import extract_labels_from_data, extract_label_schema_from_data  # noqa: E402
 from data_normalize import load_and_split  # noqa: E402
 from evaluate import evaluate, save_results, load_results, print_evaluation_summary  # noqa: E402
-from model_factory import load_qwen_backend, load_llm_backend  # noqa: E402
+from model_factory import load_qwen_backend  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -98,15 +95,15 @@ class _Timer:
 # Phase runners
 # ---------------------------------------------------------------------------
 
-def run_phase2(cfg: PipelineConfig):
-    """Phase 2 — Load train data and split into train/val."""
-    with _Timer("Phase 2: Train/Val Split"):
+def run_phase1(cfg: PipelineConfig):
+    """Phase 1 — Load train data and split into train/val."""
+    with _Timer("Phase 1: Train/Val Split"):
         train_split_path, val_split_path = load_and_split(cfg)
     return train_split_path, val_split_path
 
 
 def run_build_label_store(cfg: PipelineConfig) -> Optional[object]:
-    """Build (or load cached) label selector.
+    """Phase 2 — Build (or load cached) label selector.
 
     strategy='bert'      : XLM-RoBERTa multi-label classifier (best, ~85-90% recall@15)
     strategy='frequency' : static top-K most frequent training labels (~80% recall@100)
@@ -188,7 +185,7 @@ def run_build_label_store(cfg: PipelineConfig) -> Optional[object]:
 
 
 def run_phase_qwen_train(cfg: PipelineConfig, train_path: str, val_path: str) -> str:
-    """Qwen Phase 1 — Fine-tune Qwen2.5 with QLoRA for NER."""
+    """Phase 3 — Fine-tune Qwen2.5 with QLoRA for NER."""
     with _Timer("Qwen Train: QLoRA Fine-tuning"):
         from qwen_train import finetune_qwen
         import random as _random
@@ -226,7 +223,7 @@ def run_phase_qwen_train(cfg: PipelineConfig, train_path: str, val_path: str) ->
 
 
 def run_phase_qwen_eval(cfg: PipelineConfig) -> dict:
-    """Qwen Phase 2 — Evaluate fine-tuned Qwen NER on test set."""
+    """Phase 4 — Evaluate fine-tuned Qwen NER on test set."""
     with _Timer("Qwen Eval"):
         backend = load_qwen_backend(cfg)
 
@@ -273,34 +270,6 @@ def run_phase_qwen_eval(cfg: PipelineConfig) -> dict:
     return result
 
 
-def run_phase1b(cfg: PipelineConfig):
-    """LLM NER evaluation via OpenRouter."""
-    with _Timer("LLM NER Evaluation"):
-        from dotenv import load_dotenv
-        load_dotenv()
-
-        client = load_llm_backend(cfg)
-
-        entity_types = extract_labels_from_data(cfg.test_path)
-        logger.info("LLM eval: %d labels from test data", len(entity_types))
-
-        result = evaluate(
-            model=client,
-            data_path=cfg.test_path,
-            entity_types=entity_types,
-            thresholds=[0.0],
-            batch_size=cfg.qwen_inference_batch_size,
-            phase="phase1b_llm",
-            model_name=cfg.llm_model,
-        )
-
-        save_results(result, cfg.phase1b_llm_results_path)
-        print_evaluation_summary(result)
-        client.close()
-
-    return result
-
-
 # ---------------------------------------------------------------------------
 # CLI argument parsing
 # ---------------------------------------------------------------------------
@@ -319,7 +288,7 @@ def parse_args() -> argparse.Namespace:
 
     # --- Qwen ---
     parser.add_argument("--qwen-only", action="store_true",
-                        help="Run full Qwen pipeline: Phase 2 + BERT + train + eval.")
+                        help="Run full pipeline: Phase 1 + 2 (BERT) + 3 (train) + 4 (eval).")
     parser.add_argument("--qwen-eval-only", action="store_true",
                         help="Load existing adapter, run eval only. Requires --run-id.")
     parser.add_argument("--qwen-model", default=None, metavar="MODEL",
@@ -344,14 +313,6 @@ def parse_args() -> argparse.Namespace:
                         help="Mod 2 ablation: disable label descriptions in prompt.")
     parser.add_argument("--qwen-constrained-decoding", action="store_true",
                         help="Mod 3: constrain generation to valid JSON with label enum.")
-
-    # --- LLM comparison ---
-    parser.add_argument("--llm", action="store_true", help="Enable LLM NER evaluation.")
-    parser.add_argument("--llm-only", action="store_true", help="Run only LLM evaluation.")
-    parser.add_argument("--llm-model", default=None, metavar="MODEL", help="OpenRouter model ID.")
-    parser.add_argument("--llm-base-url", default=None, metavar="URL", help="API base URL.")
-    parser.add_argument("--llm-concurrency", type=int, default=None, metavar="N",
-                        help="Max concurrent API requests.")
 
     # --- Label store ---
     parser.add_argument("--labels-csv", default=None, metavar="PATH",
@@ -402,14 +363,6 @@ def main() -> None:
             sys.exit(1)
         cfg.test_path = test_file
         logger.info("--test-file override: %s", test_file)
-    if args.llm or args.llm_only:
-        cfg.llm_enabled = True
-    if args.llm_model:
-        cfg.llm_model = args.llm_model
-    if args.llm_base_url:
-        cfg.llm_base_url = args.llm_base_url
-    if args.llm_concurrency is not None:
-        cfg.llm_concurrency = args.llm_concurrency
     if args.qwen_only or args.qwen_eval_only:
         cfg.qwen_enabled = True
     if args.qwen_model:
@@ -485,14 +438,6 @@ def main() -> None:
         logger.info("Comparison report: %s", cfg.comparison_report_path)
         return
 
-    # --llm-only
-    if args.llm_only:
-        if os.path.exists(cfg.phase1b_llm_results_path):
-            logger.info("LLM results exist — skipping.")
-        else:
-            run_phase1b(cfg)
-        return
-
     # --qwen-eval-only: load existing adapter, evaluate only
     if args.qwen_eval_only:
         if not os.path.isdir(cfg.qwen_adapter_dir):
@@ -502,7 +447,7 @@ def main() -> None:
         run_phase_qwen_eval(cfg)
         return
 
-    # --qwen-only (default pipeline): Phase 2 + BERT + Qwen train + Qwen eval
+    # --qwen-only (default pipeline): Phase 1 + Phase 2 (BERT) + Phase 3 (train) + Phase 4 (eval)
     if args.qwen_only:
         pipeline_start = time.perf_counter()
 
@@ -515,11 +460,11 @@ def main() -> None:
         )
 
         if _inplace_continue:
-            logger.info("In-place BERT update — skipping Phase 2.")
+            logger.info("In-place BERT update — skipping Phase 1.")
         elif os.path.exists(train_split_path) and os.path.exists(val_split_path):
-            logger.info("Phase 2 already done — skipping data normalisation.")
+            logger.info("Phase 1 already done — skipping data split.")
         else:
-            train_split_path, val_split_path = run_phase2(cfg)
+            train_split_path, val_split_path = run_phase1(cfg)
 
         run_build_label_store(cfg)
 

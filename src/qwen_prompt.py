@@ -33,7 +33,7 @@ from typing import Dict, List, Optional
 # Changing a single word here moves the SFT'd model off-distribution.
 # ---------------------------------------------------------------------------
 SYSTEM_PROMPT = (
-    "You are a Vietnamese named entity recognition (NER) assistant. "
+    "You are a multi-language named entity recognition (NER) assistant. "
     "Given a text, extract all named entities and return them as a JSON array. "
     "Each element must be an object with exactly two keys: "
     "\"text\" (the entity mention as it appears in the text) and "
@@ -65,7 +65,7 @@ def build_user_message(
         ``Entity types:\\n- A: <desc A>\\n- B: <desc B>\\n\\nText: <text>``
 
     When a label has no description, it falls back to just the label name
-    (``- A``), matching llm_ner._build_entity_definitions. The trailing
+    (``- A``). The trailing
     ``\\n\\nText: <text>`` separator is IDENTICAL in both formats, so the
     ner_proxy splitter can locate ``Text:`` either way.
     """
