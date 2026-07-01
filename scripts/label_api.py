@@ -878,7 +878,32 @@ if __name__ == "__main__":
             "distinct and have clear descriptions."
         ),
     )
+    parser.add_argument(
+        "--log-file",
+        default="",
+        help=(
+            "Path to write logs (in addition to console). Useful for monitoring "
+            "long-running training jobs. Relative paths are resolved from the "
+            "project root. Example: label_api.log"
+        ),
+    )
     args = parser.parse_args()
+
+    # Attach file handler to root logger so ALL modules (uvicorn, qwen_train,
+    # bert_classifier …) write to the same log file alongside the console.
+    if args.log_file:
+        _log_path = (
+            args.log_file if os.path.isabs(args.log_file)
+            else str(_PROJECT_ROOT / args.log_file)
+        )
+        _fh = logging.FileHandler(_log_path, encoding="utf-8")
+        _fh.setLevel(logging.INFO)
+        _fh.setFormatter(logging.Formatter(
+            "%(asctime)s [%(levelname)s] %(name)s — %(message)s",
+            datefmt="%H:%M:%S",
+        ))
+        logging.getLogger().addHandler(_fh)
+        logger.info("File logging enabled → %s", _log_path)
 
     # Bypass proxy for local vLLM calls
     os.environ["NO_PROXY"] = os.environ.get("NO_PROXY", "127.0.0.1,localhost,0.0.0.0")
