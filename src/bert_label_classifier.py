@@ -441,7 +441,8 @@ class BertLabelClassifier:
         import random
         rng = random.Random(42)
         rng.shuffle(examples)
-        val_n = max(100, int(len(examples) * _VAL_RATIO))
+        # Cap val at (len-1) so training always has ≥1 sample — gen data can be small.
+        val_n = min(max(1, int(len(examples) * _VAL_RATIO)), len(examples) - 1)
         val_examples  = examples[:val_n]
         train_examples = examples[val_n:]
         logger.info("Split: %d train, %d val", len(train_examples), len(val_examples))
