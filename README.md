@@ -128,12 +128,14 @@ My_GLiNER2/
 
 ### Các giai đoạn
 
-| Giai đoạn | Mô tả | Thời gian (RTX 3070) |
+| Giai đoạn | Mô tả | Thời gian (đo từ run open_cross_rich_v3) |
 |---|---|---|
-| **Phase 1** | Load train data + shuffle + split train/val | ~10s trên 313k mẫu |
-| **Phase 2** | Train BERT label classifier (XLM-R multi-label) | ~2–4h trên full data |
-| **Phase 3** | Qwen QLoRA SFT (4-bit NF4) | ~6–12h/epoch trên full data |
-| **Phase 4** | Qwen eval trên test set | ~30–60 phút trên 55k mẫu |
+| **Phase 1** | Load train data + shuffle + split train/val | ~20s trên 313k mẫu |
+| **Phase 2** | Train BERT label classifier (XLM-R multi-label) | ~2.3h trên 313k mẫu (3 epoch) |
+| **Phase 3** | Qwen QLoRA SFT (4-bit NF4) + hard-negative mining | ~18h/epoch (~56h cho 3 epoch full data) |
+| **Phase 4** | Qwen eval trên test set | ~14h trên 55k mẫu (~0.9s/mẫu) |
+
+> Qwen là bottleneck. Dùng `--qwen-max-samples` để giảm mạnh thời gian (VD 50k mẫu ≈ 10.5h thay vì 56h).
 
 ### Tất cả CLI flags
 
@@ -254,25 +256,105 @@ curl -X POST http://localhost:18003/ner \
 
 ---
 
-## Thêm nhãn mới
+## Thêm nhãn mới (Label API)
 
-Label API (`scripts/label_api.py`) tự động hoá toàn bộ quy trình thêm entity type mới:
+`scripts/label_api.py` là REST API tự động hoá việc thêm entity type mới vào model tốt nhất hiện tại (`open_cross_rich_v3`). Sau khi sinh data, API **tự train tiếp BERT + Qwen**. Việc merge data vào file train gốc là **thủ công** — chỉ merge sau khi bạn tự kiểm tra chất lượng model mới.
+
+### Khởi động
 
 ```bash
-python scripts/label_api.py --port 9000
+conda activate ner-pipeline
+export NO_PROXY=127.0.0.1,localhost,0.0.0.0
+export no_proxy=127.0.0.1,localhost,0.0.0.0
+
+python scripts/label_api.py \
+    --port 9000 \
+    --best-run-id open_cross_rich_v3 \
+    --original-train-file data/train/train_final_85_rich_desc.jsonl \
+    --test-file data/test/test_final_15_rich_desc.jsonl
 ```
 
-**Flow:**
-1. `POST /labels/check` — kiểm tra nhãn mới có tương đồng với các nhãn trong tập train (so sánh fuzzy với 41 nhãn thực tế)
-2. `POST /labels/generate` — sinh training data mới cho nhãn đó (gọi Qwen/vLLM)
-3. `GET /jobs/{job_id}` — theo dõi tiến độ
-4. Sau khi sinh data xong → tự động trigger BERT continued training + Qwen SFT retrain
+Log khởi động phải thấy `Label registry loaded ... 41 labels`. Nếu thấy `registry is empty` → sai đường dẫn `--original-train-file`.
 
-Mặc định API đọc registry từ `data/train/train_final_85_rich_desc.jsonl`. Để dùng file khác:
+### Cờ CLI
+
+| Flag | Mặc định | Ý nghĩa |
+|---|---|---|
+| `--best-run-id` | `open_cross_rich_v3` | Run chứa BERT + Qwen để train tiếp (BẮT BUỘC có cả hai) |
+| `--original-train-file` | `train_final_85_rich_desc.jsonl` | Data gốc cho Qwen retrain + registry so nhãn |
+| `--test-file` | (rỗng) | Val cho Qwen (không có → tự split 5% từ combined) |
+| `--qwen-max-samples` | `0` (dùng hết) | Giới hạn mẫu train Qwen — giảm mạnh thời gian |
+| `--qwen-epochs` | `3` | Số epoch Qwen |
+| `--skip-qwen-train` | off | **Fast path**: chỉ train BERT, giữ nguyên Qwen adapter cũ |
+| `--skip-training` | off | Chỉ gen data, không train gì |
+
+### Luồng 4 bước
+
+**1. Kiểm tra nhãn** — so với 41 nhãn thực trong tập train (không side effect):
+
 ```bash
-python scripts/label_api.py --port 9000 \
-    --original-train-file data/train/train_combined.jsonl
+curl -s -X POST localhost:9000/labels/check \
+    -H "Content-Type: application/json" \
+    -d '{"labels":[{"name":"WEAPON","description":"Tên vũ khí, súng đạn, chất nổ"}]}'
 ```
+Trả về `needs_new_label` + `recommendation` (khớp chính xác / rất tương tự / hoàn toàn mới).
+
+**2. Ước tính thời gian** (tuỳ chọn, không side effect):
+
+```bash
+curl -s -X POST localhost:9000/labels/estimate \
+    -H "Content-Type: application/json" \
+    -d '{"labels":[{"name":"WEAPON","description":"...","language":"vi"}],"num_samples":6000}'
+```
+Trả về ước tính tách riêng `bert_continued` (phút) và `qwen_retrain` (giờ), calibrate từ run thật, phản ánh đúng các flag server đang bật.
+
+**3. Sinh data + train** (side effect — cần vLLM đang chạy ở `vllm_port`):
+
+```bash
+curl -s -X POST localhost:9000/labels/generate \
+    -H "Content-Type: application/json" \
+    -d '{"labels":[{"name":"WEAPON","description":"Tên vũ khí, súng đạn","language":"vi"}],
+         "num_samples":6000,"vllm_port":8005}'
+# → nhận job_id, trả về ngay (train chạy nền)
+```
+`language` chỉ nhận `vi` hoặc `zh`.
+
+**4. Theo dõi tiến độ:**
+
+```bash
+curl -s localhost:9000/jobs/<job_id>
+```
+Trạng thái: `queued → generating → bert_training → qwen_training → completed`. Xem `phases.{gen_data,bert_training,qwen_training}` để biết chi tiết từng bước.
+
+### Điều gì xảy ra sau khi gen data
+
+```
+gen data (vLLM) → data/generated/<job_id>/synthetic_<lang>_<label>.jsonl
+     │
+     ▼ BERT: build_continued() — train TIẾP trên GEN DATA (2 epoch, ~vài phút)
+     │        mở rộng head cho nhãn mới, backup bản cũ trước khi ghi đè
+     │
+     ▼ Qwen: (nếu KHÔNG --skip-qwen-train)
+     │        train LẠI trên (data gốc + gen data) với hard negatives
+     │        --skip-qwen-train → bỏ qua, adapter cũ xử lý nhãn mới zero-shot
+     │
+     ▼ Lưu vào output/runs/<best-run-id>_add_<job6>/  (KHÔNG đè lên bản gốc)
+```
+
+### Thời gian train (calibrate từ v3, thêm 1 nhãn ~6000 mẫu)
+
+| Cấu hình | Tổng thời gian train |
+|---|---|
+| `--skip-qwen-train` (chỉ BERT) | **~5 phút** ✅ khuyến nghị |
+| `--qwen-max-samples 30000` | ~6.5 giờ |
+| `--qwen-max-samples 50000` | ~11 giờ |
+| Full data (mặc định) | ~69 giờ |
+
+> BERT **bắt buộc** train tiếp (nó chọn top-K nhãn → phải biết nhãn mới). Qwen thường KHÔNG cần retrain vì nó đọc description trong prompt để nhận nhãn mới zero-shot — chỉ retrain khi nhãn mới overlap ngữ nghĩa với nhãn cũ hoặc cần precision cao.
+
+### Sau khi train xong
+
+Model mới nằm ở `output/runs/<best-run-id>_add_<job6>/`. Tự kiểm tra chất lượng; **nếu đạt** mới merge gen data vào file train gốc (thủ công) và cập nhật serving. API **không** tự merge để tránh nhiễm data kém.
 
 ---
 

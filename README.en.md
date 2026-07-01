@@ -125,12 +125,14 @@ GlobalTech_GLiNER2/
 
 ## Pipeline Phases
 
-| Phase | Description | Time (RTX 3070) |
+| Phase | Description | Time (measured on the open_cross_rich_v3 run) |
 |---|---|---|
-| **Phase 1** | Load train data + shuffle + split train/val | ~10s on 313k samples |
-| **Phase 2** | Train BERT label classifier (XLM-R multi-label) | ~2–4h on full data |
-| **Phase 3** | Qwen QLoRA SFT (4-bit NF4) | ~6–12h/epoch on full data |
-| **Phase 4** | Qwen eval on test set | ~30–60 min on 55k samples |
+| **Phase 1** | Load train data + shuffle + split train/val | ~20s on 313k samples |
+| **Phase 2** | Train BERT label classifier (XLM-R multi-label) | ~2.3h on 313k samples (3 epochs) |
+| **Phase 3** | Qwen QLoRA SFT (4-bit NF4) + hard-negative mining | ~18h/epoch (~56h for 3 epochs, full data) |
+| **Phase 4** | Qwen eval on test set | ~14h on 55k samples (~0.9s/sample) |
+
+> Qwen is the bottleneck. Use `--qwen-max-samples` to cut this sharply (e.g. 50k samples ≈ 10.5h instead of 56h).
 
 ### All CLI Flags
 
@@ -251,25 +253,105 @@ curl -X POST http://localhost:18003/ner \
 
 ---
 
-## Adding New Labels
+## Adding New Labels (Label API)
 
-The Label API (`scripts/label_api.py`) automates the full workflow for adding a new entity type:
+`scripts/label_api.py` is a REST API that automates adding a new entity type to the current best model (`open_cross_rich_v3`). After generating data it **automatically continues training BERT + Qwen**. Merging the data into the main train file is **manual** — merge only after you have verified the new model's quality.
+
+### Startup
 
 ```bash
-python scripts/label_api.py --port 9000
+conda activate ner-pipeline
+export NO_PROXY=127.0.0.1,localhost,0.0.0.0
+export no_proxy=127.0.0.1,localhost,0.0.0.0
+
+python scripts/label_api.py \
+    --port 9000 \
+    --best-run-id open_cross_rich_v3 \
+    --original-train-file data/train/train_final_85_rich_desc.jsonl \
+    --test-file data/test/test_final_15_rich_desc.jsonl
 ```
 
-**Flow:**
-1. `POST /labels/check` — check whether the new label is similar to existing ones (fuzzy match against the actual labels in the training set)
-2. `POST /labels/generate` — generate new training data for that label (calls Qwen/vLLM)
-3. `GET /jobs/{job_id}` — poll job progress
-4. After data generation completes → automatically triggers BERT continued training + Qwen SFT retrain
+The startup log must show `Label registry loaded ... 41 labels`. If it says `registry is empty`, the `--original-train-file` path is wrong.
 
-By default the API loads its label registry from `data/train/train_final_85_rich_desc.jsonl`. To use a different file:
+### CLI flags
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--best-run-id` | `open_cross_rich_v3` | Run holding the BERT + Qwen models to continue from (MUST have both) |
+| `--original-train-file` | `train_final_85_rich_desc.jsonl` | Base data for Qwen retrain + the label registry used for similarity checks |
+| `--test-file` | (empty) | Validation set for Qwen (absent → 5% split from combined) |
+| `--qwen-max-samples` | `0` (all) | Cap Qwen training samples — cuts time sharply |
+| `--qwen-epochs` | `3` | Qwen epochs |
+| `--skip-qwen-train` | off | **Fast path**: train BERT only, reuse the existing Qwen adapter as-is |
+| `--skip-training` | off | Generate data only, no training |
+
+### 4-step flow
+
+**1. Check the label** — compared against the 41 real labels in the training set (no side effect):
+
 ```bash
-python scripts/label_api.py --port 9000 \
-    --original-train-file data/train/train_combined.jsonl
+curl -s -X POST localhost:9000/labels/check \
+    -H "Content-Type: application/json" \
+    -d '{"labels":[{"name":"WEAPON","description":"Weapon names, firearms, explosives"}]}'
 ```
+Returns `needs_new_label` + `recommendation` (exact match / very similar / brand new).
+
+**2. Estimate time** (optional, no side effect):
+
+```bash
+curl -s -X POST localhost:9000/labels/estimate \
+    -H "Content-Type: application/json" \
+    -d '{"labels":[{"name":"WEAPON","description":"...","language":"vi"}],"num_samples":6000}'
+```
+Returns separate `bert_continued` (minutes) and `qwen_retrain` (hours) estimates, calibrated from the real run and reflecting the server's active flags.
+
+**3. Generate data + train** (side effect — requires vLLM running on `vllm_port`):
+
+```bash
+curl -s -X POST localhost:9000/labels/generate \
+    -H "Content-Type: application/json" \
+    -d '{"labels":[{"name":"WEAPON","description":"Weapon names, firearms","language":"vi"}],
+         "num_samples":6000,"vllm_port":8005}'
+# → returns a job_id immediately (training runs in the background)
+```
+`language` accepts only `vi` or `zh`.
+
+**4. Poll progress:**
+
+```bash
+curl -s localhost:9000/jobs/<job_id>
+```
+Status: `queued → generating → bert_training → qwen_training → completed`. Inspect `phases.{gen_data,bert_training,qwen_training}` for per-step detail.
+
+### What happens after data generation
+
+```
+gen data (vLLM) → data/generated/<job_id>/synthetic_<lang>_<label>.jsonl
+     │
+     ▼ BERT: build_continued() — continues training on the GEN DATA (2 epochs, ~minutes)
+     │        expands the head for the new label, backs up the old model first
+     │
+     ▼ Qwen: (unless --skip-qwen-train)
+     │        full retrain on (original + gen data) with hard negatives
+     │        --skip-qwen-train → skipped; the old adapter handles the new label zero-shot
+     │
+     ▼ Saved to output/runs/<best-run-id>_add_<job6>/  (does NOT overwrite the original)
+```
+
+### Training time (calibrated from v3, adding 1 label ~6000 samples)
+
+| Configuration | Total training time |
+|---|---|
+| `--skip-qwen-train` (BERT only) | **~5 min** ✅ recommended |
+| `--qwen-max-samples 30000` | ~6.5h |
+| `--qwen-max-samples 50000` | ~11h |
+| Full data (default) | ~69h |
+
+> BERT **must** be retrained (it selects the top-K labels, so it has to learn the new one). Qwen usually does NOT need a retrain because it reads the label description in the prompt and recognises the new label zero-shot — retrain only when the new label overlaps semantically with an existing one or you need higher precision.
+
+### After training completes
+
+The new model lives in `output/runs/<best-run-id>_add_<job6>/`. Verify its quality; **only if it passes**, merge the generated data into the main train file (manually) and update serving. The API does **not** auto-merge, to avoid polluting the dataset with low-quality data.
 
 ---
 
