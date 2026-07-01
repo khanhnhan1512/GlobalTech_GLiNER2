@@ -1,5 +1,5 @@
 """
-label_api.py — API thêm label mới vào open_cross_rich_v2.
+label_api.py — API thêm label mới vào open_cross_rich_v3.
 
 User flow:
   1. POST /labels/check   — gửi danh sách label mới, nhận kết quả so sánh với label hiện có
@@ -73,7 +73,7 @@ ORIGINAL_TRAIN_SIZE         = 267_000  # approximate size of train_final_85_rich
 # Model label registry — populated at startup from the best run's training data
 # ---------------------------------------------------------------------------
 
-_BEST_RUN_ID: str = "open_cross_rich_v2"
+_BEST_RUN_ID: str = "open_cross_rich_v3"
 _MODEL_LABEL_REGISTRY: Dict[str, str] = {}   # {LABEL_NAME: description}
 
 # ---------------------------------------------------------------------------
@@ -275,7 +275,12 @@ def _run_qwen_training(job_id: str, gen_files: List[str], new_run_dir: str) -> b
         cfg.labels_csv_path = None
         cfg.label_strategy = "bert"
         cfg.label_store_top_k = 15
-        cfg.qwen_train_hard_negatives = False  # no BERT loaded yet in this context
+        # Hard negatives ON: Phase 2 already trained + saved the BERT classifier to
+        # new_run_dir (= cfg.run_dir), so finetune_qwen's retriever loads it and mines
+        # hard negatives that match the inference label distribution. This matches how
+        # the main pipeline trained open_cross_rich_v3 (F1=0.77). Disabling it here would
+        # use random distractors → train/inference mismatch → weaker adapter.
+        cfg.qwen_train_hard_negatives = True
         cfg.qwen_max_train_samples = _QWEN_MAX_SAMPLES
         cfg.qwen_epochs = _QWEN_EPOCHS
 
@@ -349,7 +354,7 @@ class EstimateRequest(BaseModel):
 app = FastAPI(
     title="NER Label Addition API",
     description=(
-        "API thêm label NER mới vào model open_cross_rich_v2.\n\n"
+        "API thêm label NER mới vào model open_cross_rich_v3.\n\n"
         "**Flow chuẩn:**\n"
         "1. `POST /labels/check` — xem label mới có tương tự label cũ không\n"
         "2. `POST /labels/generate` — xác nhận add + chọn ngôn ngữ → nhận ước tính thời gian + bắt đầu sinh data\n"
@@ -440,7 +445,7 @@ def check_labels(req: CheckRequest):
         similar = find_similar_labels(item.name, item.description, registry=_MODEL_LABEL_REGISTRY)
         if similar:
             top = similar[0]
-            if top["match_type"] == "exact_map":
+            if top["match_type"] == "exact":
                 recommendation = (
                     f"Label '{item.name}' khớp chính xác với '{top['label']}' đã có trong hệ thống. "
                     f"Không cần thêm mới — dùng '{top['label']}' thay thế."
@@ -755,11 +760,12 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=9000, help="Port to listen on (default: 9000)")
     parser.add_argument(
         "--best-run-id",
-        default="open_cross_rich_v2",
+        default="open_cross_rich_v3",
         help=(
-            "Run ID of the current best model. "
-            "Label similarity checks are made against this run's training labels. "
-            "(default: open_cross_rich_v2)"
+            "Run ID of the current best model — MUST contain both a trained BERT "
+            "classifier (bert_label_classifier/) and a Qwen adapter (qwen_adapter/best/). "
+            "BERT continued training loads from this run; new models are saved to "
+            "'<best-run-id>_add_<job>'. (default: open_cross_rich_v3)"
         ),
     )
     parser.add_argument(
