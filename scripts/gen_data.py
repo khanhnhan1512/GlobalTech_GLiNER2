@@ -75,10 +75,14 @@ def generate_ner_data(label: str, description: str, language: str, num_samples: 
                         {"role": "user", "content": user_prompt}
                     ],
                     temperature=0.8, # Độ đa dạng của câu
-                    max_tokens=1500
+                    max_tokens=4000,
+                    extra_body={"chat_template_kwargs": {"enable_thinking": False}},
                 )
-                
-                raw_text = response.choices[0].message.content.strip()
+
+                content = response.choices[0].message.content
+                if not content:
+                    continue
+                raw_text = content.strip()
                 
                 # BỘ LỌC ĐẶC TRỊ: Xóa markdown ```json nếu model sinh thừa
                 clean_text = raw_text.replace('```json', '').replace('```', '').strip()
