@@ -65,9 +65,20 @@ BATCH_SIZE = 10
 # Calibrate this after first real run: actual_minutes / (num_samples / BATCH_SIZE)
 GEN_SECONDS_PER_BATCH = 6.0
 
-# Training estimates (rough, to be calibrated on real hardware)
-TRAIN_QWEN_HOURS_ESTIMATE = "2–4"
-ORIGINAL_TRAIN_SIZE         = 267_000  # approximate size of train_final_85_rich_desc.jsonl
+# Training-time estimates — CALIBRATED from the real open_cross_rich_v3 run
+# (main.log). BERT: xlm-r-base multi-label, batch 32, ~0.29 s/step. Qwen: QLoRA
+# 1.5B, effective batch 8 (batch 2 × grad-accum 4), ~2.0 s/step, plus hard-negative
+# mining via the BERT retriever at ~0.022 s/text.
+ORIGINAL_TRAIN_SIZE       = 313_910   # train_final_85_rich_desc.jsonl (actual)
+
+BERT_BATCH                = 32
+BERT_SEC_PER_STEP         = 0.29
+BERT_CONTINUED_EPOCHS     = 2         # build_continued() default
+BERT_OVERHEAD_SEC         = 180       # encoder load + tokenize + save + backup
+
+QWEN_EFF_BATCH            = 8         # qwen_batch_size(2) × qwen_grad_accum(4)
+QWEN_SEC_PER_STEP         = 2.0
+QWEN_MINING_SEC_PER_TEXT  = 0.022
 
 # ---------------------------------------------------------------------------
 # Model label registry — populated at startup from the best run's training data
@@ -388,19 +399,71 @@ def _gen_estimate(num_labels: int, num_samples: int) -> dict:
     }
 
 
-def _train_estimate(num_new_samples: int) -> dict:
-    """Return rough training time estimate as a dict."""
-    total_data = ORIGINAL_TRAIN_SIZE + num_new_samples
+def _ceil_div(a: int, b: int) -> int:
+    return (a + b - 1) // b
+
+
+def _bert_continued_estimate(num_new_samples: int) -> dict:
+    """BERT build_continued() — trains on the GEN DATA ONLY, 2 epochs (fast)."""
+    train_n = max(1, int(num_new_samples * 0.95))       # ~5% val split
+    steps = _ceil_div(train_n, BERT_BATCH) * BERT_CONTINUED_EPOCHS
+    seconds = steps * BERT_SEC_PER_STEP + BERT_OVERHEAD_SEC
     return {
-        "total_data_size": total_data,
+        "estimated_minutes": round(seconds / 60, 1),
+        "train_examples": train_n,
+        "epochs": BERT_CONTINUED_EPOCHS,
+        "basis": f"{steps} steps × {BERT_SEC_PER_STEP}s + {BERT_OVERHEAD_SEC}s overhead",
+    }
+
+
+def _qwen_retrain_estimate(num_new_samples: int) -> dict:
+    """Qwen full retrain on original + gen data (or capped by --qwen-max-samples).
+
+    Reflects the server's configured mode: --skip-qwen-train, --qwen-max-samples,
+    --qwen-epochs are read from the module globals set at startup.
+    """
+    if _SKIP_QWEN_TRAIN:
+        return {
+            "mode": "skipped",
+            "estimated_hours": 0.0,
+            "note": "--skip-qwen-train: adapter cũ tái sử dụng, xử lý label mới zero-shot qua prompt.",
+        }
+    combined = ORIGINAL_TRAIN_SIZE + num_new_samples
+    train_n = min(_QWEN_MAX_SAMPLES, combined) if _QWEN_MAX_SAMPLES > 0 else combined
+    steps = _ceil_div(train_n * _QWEN_EPOCHS, QWEN_EFF_BATCH)
+    sft_sec = steps * QWEN_SEC_PER_STEP
+    mining_sec = train_n * QWEN_MINING_SEC_PER_TEXT
+    total_sec = sft_sec + mining_sec
+    return {
+        "mode": "full_retrain",
+        "estimated_hours": round(total_sec / 3600, 1),
+        "train_examples": train_n,
+        "epochs": _QWEN_EPOCHS,
+        "capped_by_max_samples": _QWEN_MAX_SAMPLES if _QWEN_MAX_SAMPLES > 0 else None,
+        "breakdown": {
+            "hard_negative_mining_hours": round(mining_sec / 3600, 2),
+            "sft_training_hours": round(sft_sec / 3600, 2),
+        },
+    }
+
+
+def _train_estimate(num_new_samples: int) -> dict:
+    """Training-time estimate calibrated from the real v3 run (main.log)."""
+    bert = _bert_continued_estimate(num_new_samples)
+    qwen = _qwen_retrain_estimate(num_new_samples)
+    total_hours = round(bert["estimated_minutes"] / 60 + qwen["estimated_hours"], 1)
+    return {
+        "total_data_size": ORIGINAL_TRAIN_SIZE + num_new_samples,
         "original_data_size": ORIGINAL_TRAIN_SIZE,
         "new_samples": num_new_samples,
-        "qwen_estimated_hours": TRAIN_QWEN_HOURS_ESTIMATE,
+        "bert_continued": bert,
+        "qwen_retrain": qwen,
+        "total_estimated_hours": total_hours,
         "note": (
-            "Ước tính thô — cần calibrate trên server thực tế. "
-            "Train sẽ được kích hoạt sau khi gen data xong và data đã được merge."
+            "Calibrate từ run open_cross_rich_v3 (main.log). BERT chỉ train trên gen data "
+            "(~vài phút); Qwen là bottleneck. Dùng --skip-qwen-train để bỏ Qwen, hoặc "
+            "--qwen-max-samples để giảm thời gian train Qwen."
         ),
-        "status": "deferred",
     }
 
 
