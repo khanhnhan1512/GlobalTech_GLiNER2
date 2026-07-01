@@ -50,7 +50,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 import uvicorn
 
-from config import CANONICAL_LABELS, STANDARD_DESCRIPTIONS
 from label_similarity import find_similar_labels
 from gen_data import generate_ner_data
 
@@ -89,30 +88,25 @@ _SKIP_TRAINING: bool = False     # --skip-training (gen-only mode)
 _SKIP_QWEN_TRAIN: bool = False   # --skip-qwen-train (BERT only, reuse existing Qwen adapter)
 
 
-def _load_model_registry(run_id: str, max_scan_lines: int = 10_000) -> Dict[str, str]:
-    """Scan train_merged.jsonl of a run to build {LABEL_NAME: description}.
+def _load_label_registry(train_file: str, max_scan_lines: int = 10_000) -> Dict[str, str]:
+    """Build {LABEL_NAME: description} from a training JSONL file.
 
-    Stops after max_scan_lines to keep startup fast — in a well-shuffled
-    dataset the full label set appears well within the first 10 K lines.
-    Falls back to an empty dict if the file is missing.
+    Reads entity_descriptions from each example. Stops after max_scan_lines
+    (0 = all lines) — with shuffled data 10k lines is enough to see all labels.
     """
-    merged_path = _PROJECT_ROOT / "output" / "runs" / run_id / "train_merged.jsonl"
-    if not merged_path.exists():
-        logger.warning(
-            "train_merged.jsonl not found for run_id '%s' at %s — registry will be empty.",
-            run_id, merged_path,
-        )
+    if not train_file or not Path(train_file).exists():
+        logger.warning("Train file not found: %s — label registry will be empty.", train_file)
         return {}
 
     registry: Dict[str, str] = {}
     scanned = 0
-    with open(merged_path, "r", encoding="utf-8") as f:
+    with open(train_file, "r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line:
                 continue
             scanned += 1
-            if scanned > max_scan_lines:
+            if max_scan_lines and scanned > max_scan_lines:
                 break
             try:
                 raw = json.loads(line)
@@ -125,8 +119,8 @@ def _load_model_registry(run_id: str, max_scan_lines: int = 10_000) -> Dict[str,
                 continue
 
     logger.info(
-        "Model registry loaded from run '%s': %d labels (scanned %d lines).",
-        run_id, len(registry), scanned,
+        "Label registry loaded from %s: %d labels (scanned %d lines).",
+        os.path.basename(train_file), len(registry), scanned,
     )
     return registry
 
@@ -443,7 +437,7 @@ def check_labels(req: CheckRequest):
     """
     results = []
     for item in req.labels:
-        similar = find_similar_labels(item.name, item.description, registry=_MODEL_LABEL_REGISTRY or None)
+        similar = find_similar_labels(item.name, item.description, registry=_MODEL_LABEL_REGISTRY)
         if similar:
             top = similar[0]
             if top["match_type"] == "exact_map":
@@ -840,20 +834,19 @@ if __name__ == "__main__":
     _SKIP_TRAINING = args.skip_training
     _SKIP_QWEN_TRAIN = args.skip_qwen_train
 
-    # Load model label registry from best run's training data
-    _MODEL_LABEL_REGISTRY = _load_model_registry(_BEST_RUN_ID)
+    # Load label registry from original training data
+    _train_for_registry = _ORIGINAL_TRAIN_FILE or str(
+        _PROJECT_ROOT / "data" / "train" / "train_final_85_rich_desc.jsonl"
+    )
+    _MODEL_LABEL_REGISTRY = _load_label_registry(_train_for_registry)
     if not _MODEL_LABEL_REGISTRY:
-        logger.warning(
-            "Registry empty — falling back to CANONICAL_LABELS from config.py. "
-            "Check that output/runs/%s/train_merged.jsonl exists on this machine.",
-            _BEST_RUN_ID,
+        logger.error(
+            "Label registry is empty — pass --original-train-file pointing to your training JSONL "
+            "so similarity checks compare against the real label set."
         )
-        _MODEL_LABEL_REGISTRY = {
-            lbl: STANDARD_DESCRIPTIONS.get(lbl, "") for lbl in CANONICAL_LABELS
-        }
 
     logger.info("Starting NER Label Addition API on %s:%d", args.host, args.port)
-    logger.info("Best model run : %s  (%d labels)", _BEST_RUN_ID, len(_MODEL_LABEL_REGISTRY))
+    logger.info("Best model run : %s  (%d labels in registry)", _BEST_RUN_ID, len(_MODEL_LABEL_REGISTRY))
     logger.info("Gen output dir : %s", GEN_OUTPUT_DIR)
     logger.info("vLLM port      : %d (default)", VLLM_PORT_DEFAULT)
 

@@ -318,12 +318,6 @@ class PipelineConfig:
 
     random_seed: int = 42
 
-    # --- Open label mode ---
-    open_label_mode: bool = False
-    """If True, labels are derived dynamically from data instead of CANONICAL_LABELS.
-    Required when using datasets with variable label schemas (e.g. train_open_v1.jsonl).
-    """
-
     # --- Label vector store (open-label retrieval) ---
     labels_csv_path: str = ""
     """Path to a CSV file with columns: label, description.

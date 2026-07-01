@@ -458,7 +458,7 @@ def finetune_qwen(
     cfg : PipelineConfig with Qwen fields set
     train_path : path to training JSONL (already split)
     val_path : path to validation JSONL
-    entity_types : list of entity type labels (defaults to CANONICAL_LABELS)
+    entity_types : list of entity type labels (derived from training data)
 
     Returns
     -------
@@ -517,9 +517,8 @@ def finetune_qwen(
             "Install: pip install trl peft bitsandbytes"
         ) from exc
 
-    if entity_types is None:
-        from config import CANONICAL_LABELS
-        entity_types = CANONICAL_LABELS
+    if not entity_types:
+        raise ValueError("entity_types must be provided — derive them via extract_labels_from_data(train_path)")
 
     logger.info("=" * 60)
     logger.info("Qwen QLoRA Fine-tuning")

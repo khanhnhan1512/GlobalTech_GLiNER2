@@ -68,9 +68,9 @@ logger = logging.getLogger("run_pipeline")
 # Local imports
 # ---------------------------------------------------------------------------
 
-from config import PipelineConfig, CANONICAL_LABELS, STANDARD_DESCRIPTIONS  # noqa: E402
+from config import PipelineConfig  # noqa: E402
 from evaluate import extract_labels_from_data, extract_label_schema_from_data  # noqa: E402
-from data_normalize import normalise_and_merge, split_train_val, print_normalise_report  # noqa: E402
+from data_normalize import load_and_split  # noqa: E402
 from evaluate import evaluate, save_results, load_results, print_evaluation_summary  # noqa: E402
 from model_factory import load_qwen_backend, load_llm_backend  # noqa: E402
 
@@ -99,16 +99,10 @@ class _Timer:
 # ---------------------------------------------------------------------------
 
 def run_phase2(cfg: PipelineConfig):
-    """Phase 2 — Data normalisation and merging."""
-    with _Timer("Phase 2: Data Normalisation + Merge"):
-        norm_result = normalise_and_merge(cfg)
-        print_normalise_report(norm_result)
-        train_split_path, val_split_path = split_train_val(
-            merged_path=cfg.merged_train_path,
-            val_ratio=cfg.val_ratio,
-            random_seed=cfg.random_seed,
-        )
-    return norm_result, train_split_path, val_split_path
+    """Phase 2 — Load train data and split into train/val."""
+    with _Timer("Phase 2: Train/Val Split"):
+        train_split_path, val_split_path = load_and_split(cfg)
+    return train_split_path, val_split_path
 
 
 def run_build_label_store(cfg: PipelineConfig) -> Optional[object]:
@@ -226,8 +220,6 @@ def run_phase_qwen_train(cfg: PipelineConfig, train_path: str, val_path: str) ->
                 val_path = sampled_val
 
         entity_types = extract_labels_from_data(train_path)
-        if not entity_types:
-            entity_types = CANONICAL_LABELS
         logger.info("Qwen train: %d unique labels in %s", len(entity_types), train_path)
         adapter_dir = finetune_qwen(cfg, train_path, val_path, entity_types=entity_types)
     return adapter_dir
@@ -239,8 +231,6 @@ def run_phase_qwen_eval(cfg: PipelineConfig) -> dict:
         backend = load_qwen_backend(cfg)
 
         entity_types = extract_labels_from_data(cfg.test_path)
-        if not entity_types:
-            entity_types = CANONICAL_LABELS
         logger.info("Qwen eval: %d unique labels from test data", len(entity_types))
 
         eval_data_path = cfg.test_path
@@ -289,11 +279,10 @@ def run_phase1b(cfg: PipelineConfig):
         from dotenv import load_dotenv
         load_dotenv()
 
-        client = load_llm_backend(cfg, descriptions=STANDARD_DESCRIPTIONS)
+        client = load_llm_backend(cfg)
 
-        entity_types = extract_labels_from_data(cfg.test_path) if cfg.open_label_mode else CANONICAL_LABELS
-        if cfg.open_label_mode:
-            logger.info("open_label_mode: using %d labels from test data", len(entity_types))
+        entity_types = extract_labels_from_data(cfg.test_path)
+        logger.info("LLM eval: %d labels from test data", len(entity_types))
 
         result = evaluate(
             model=client,
@@ -327,8 +316,6 @@ def parse_args() -> argparse.Namespace:
                         help="Path to primary training JSONL (overrides TRAIN_COMPANY_PATH).")
     parser.add_argument("--test-file", default=None, metavar="PATH",
                         help="Path to test/evaluation JSONL.")
-    parser.add_argument("--open-labels", action="store_true",
-                        help="Derive entity types dynamically from data (open-label mode).")
 
     # --- Qwen ---
     parser.add_argument("--qwen-only", action="store_true",
@@ -415,8 +402,6 @@ def main() -> None:
             sys.exit(1)
         cfg.test_path = test_file
         logger.info("--test-file override: %s", test_file)
-    if args.open_labels:
-        cfg.open_label_mode = True
     if args.llm or args.llm_only:
         cfg.llm_enabled = True
     if args.llm_model:
@@ -534,7 +519,7 @@ def main() -> None:
         elif os.path.exists(train_split_path) and os.path.exists(val_split_path):
             logger.info("Phase 2 already done — skipping data normalisation.")
         else:
-            _, train_split_path, val_split_path = run_phase2(cfg)
+            train_split_path, val_split_path = run_phase2(cfg)
 
         run_build_label_store(cfg)
 
