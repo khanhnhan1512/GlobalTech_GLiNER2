@@ -271,10 +271,16 @@ python scripts/label_api.py \
     --port 9000 \
     --best-run-id open_cross_rich_v3 \
     --original-train-file data/train/train_final_85_rich_desc.jsonl \
-    --test-file data/test/test_final_15_rich_desc.jsonl
+    --test-file data/test/test_final_15_rich_desc.jsonl \
+    --log-file label_api.log
 ```
 
 Log khởi động phải thấy `Label registry loaded ... 41 labels`. Nếu thấy `registry is empty` → sai đường dẫn `--original-train-file`.
+
+Theo dõi log (terminal khác):
+```bash
+tail -f label_api.log
+```
 
 ### Cờ CLI
 
@@ -287,42 +293,54 @@ Log khởi động phải thấy `Label registry loaded ... 41 labels`. Nếu th
 | `--qwen-epochs` | `3` | Số epoch Qwen |
 | `--skip-qwen-train` | off | **Fast path**: chỉ train BERT, giữ nguyên Qwen adapter cũ |
 | `--skip-training` | off | Chỉ gen data, không train gì |
+| `--log-file` | (rỗng) | Ghi log ra file (thêm vào console). Ví dụ: `label_api.log` |
 
 ### Luồng 4 bước
+
+> **Lưu ý hiển thị:** Nếu không có `jq`, thêm `| python3 -m json.tool --no-ensure-ascii` vào cuối mỗi lệnh để in JSON có dấu tiếng Việt đúng. Nếu Python < 3.9: `| python3 -c "import sys,json; print(json.dumps(json.load(sys.stdin), ensure_ascii=False, indent=2))"`.
 
 **1. Kiểm tra nhãn** — so với 41 nhãn thực trong tập train (không side effect):
 
 ```bash
-curl -s -X POST localhost:9000/labels/check \
+curl -sX POST localhost:9000/labels/check \
     -H "Content-Type: application/json" \
-    -d '{"labels":[{"name":"WEAPON","description":"Tên vũ khí, súng đạn, chất nổ"}]}'
+    -d '{"labels":[{"name":"WEAPON","description":"Tên vũ khí, súng đạn, chất nổ"}]}' \
+    | python3 -m json.tool --no-ensure-ascii
 ```
 Trả về `needs_new_label` + `recommendation` (khớp chính xác / rất tương tự / hoàn toàn mới).
 
 **2. Ước tính thời gian** (tuỳ chọn, không side effect):
 
 ```bash
-curl -s -X POST localhost:9000/labels/estimate \
+curl -sX POST localhost:9000/labels/estimate \
     -H "Content-Type: application/json" \
-    -d '{"labels":[{"name":"WEAPON","description":"...","language":"vi"}],"num_samples":6000}'
+    -d '{"labels":[{"name":"WEAPON","description":"Tên vũ khí, súng đạn, chất nổ","language":"vi"}],"num_samples":100}' \
+    | python3 -m json.tool --no-ensure-ascii
 ```
 Trả về ước tính tách riêng `bert_continued` (phút) và `qwen_retrain` (giờ), calibrate từ run thật, phản ánh đúng các flag server đang bật.
 
 **3. Sinh data + train** (side effect — cần vLLM đang chạy ở `vllm_port`):
 
 ```bash
-curl -s -X POST localhost:9000/labels/generate \
+curl -sX POST localhost:9000/labels/generate \
     -H "Content-Type: application/json" \
-    -d '{"labels":[{"name":"WEAPON","description":"Tên vũ khí, súng đạn","language":"vi"}],
-         "num_samples":6000,"vllm_port":8005}'
-# → nhận job_id, trả về ngay (train chạy nền)
+    -d '{
+      "labels":[{"name":"WEAPON","description":"Tên vũ khí, súng đạn, chất nổ","language":"vi"}],
+      "num_samples": 100
+    }' \
+    | python3 -m json.tool --no-ensure-ascii
+# → nhận job_id, trả về ngay (gen data + train chạy nền)
 ```
-`language` chỉ nhận `vi` hoặc `zh`.
+`language` chỉ nhận `vi` hoặc `zh`. `vllm_port` mặc định là `8005`.
 
 **4. Theo dõi tiến độ:**
 
 ```bash
-curl -s localhost:9000/jobs/<job_id>
+# Thay <job_id> bằng giá trị nhận được từ bước 3
+curl -s localhost:9000/jobs/<job_id> | python3 -m json.tool --no-ensure-ascii
+
+# Hoặc theo dõi log file liên tục (terminal khác)
+tail -f label_api.log
 ```
 Trạng thái: `queued → generating → bert_training → qwen_training → completed`. Xem `phases.{gen_data,bert_training,qwen_training}` để biết chi tiết từng bước.
 

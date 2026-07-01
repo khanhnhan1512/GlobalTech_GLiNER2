@@ -280,7 +280,7 @@ def _run_qwen_training(job_id: str, gen_files: List[str], new_run_dir: str) -> b
         logger.info("[%s] Qwen: %d entity types found in combined train.", job_id, len(entity_types))
 
         cfg = PipelineConfig()
-        cfg.run_dir = new_run_dir
+        cfg.run_id = os.path.basename(new_run_dir)
         cfg.qwen_adapter_dir = os.path.join(new_run_dir, "qwen_adapter")
         cfg.qwen_use_label_descriptions = True
         cfg.labels_csv_path = None

@@ -268,10 +268,16 @@ python scripts/label_api.py \
     --port 9000 \
     --best-run-id open_cross_rich_v3 \
     --original-train-file data/train/train_final_85_rich_desc.jsonl \
-    --test-file data/test/test_final_15_rich_desc.jsonl
+    --test-file data/test/test_final_15_rich_desc.jsonl \
+    --log-file label_api.log
 ```
 
 The startup log must show `Label registry loaded ... 41 labels`. If it says `registry is empty`, the `--original-train-file` path is wrong.
+
+Monitor the log file (separate terminal):
+```bash
+tail -f label_api.log
+```
 
 ### CLI flags
 
@@ -284,42 +290,54 @@ The startup log must show `Label registry loaded ... 41 labels`. If it says `reg
 | `--qwen-epochs` | `3` | Qwen epochs |
 | `--skip-qwen-train` | off | **Fast path**: train BERT only, reuse the existing Qwen adapter as-is |
 | `--skip-training` | off | Generate data only, no training |
+| `--log-file` | (empty) | Write logs to a file in addition to console. Example: `label_api.log` |
 
 ### 4-step flow
+
+> **Display tip:** If `jq` is not available, append `| python3 -m json.tool --no-ensure-ascii` to each command to pretty-print JSON with correct Unicode. For Python < 3.9: `| python3 -c "import sys,json; print(json.dumps(json.load(sys.stdin), ensure_ascii=False, indent=2))"`.
 
 **1. Check the label** — compared against the 41 real labels in the training set (no side effect):
 
 ```bash
-curl -s -X POST localhost:9000/labels/check \
+curl -sX POST localhost:9000/labels/check \
     -H "Content-Type: application/json" \
-    -d '{"labels":[{"name":"WEAPON","description":"Weapon names, firearms, explosives"}]}'
+    -d '{"labels":[{"name":"WEAPON","description":"Weapon names, firearms, explosives"}]}' \
+    | python3 -m json.tool --no-ensure-ascii
 ```
 Returns `needs_new_label` + `recommendation` (exact match / very similar / brand new).
 
 **2. Estimate time** (optional, no side effect):
 
 ```bash
-curl -s -X POST localhost:9000/labels/estimate \
+curl -sX POST localhost:9000/labels/estimate \
     -H "Content-Type: application/json" \
-    -d '{"labels":[{"name":"WEAPON","description":"...","language":"vi"}],"num_samples":6000}'
+    -d '{"labels":[{"name":"WEAPON","description":"Weapon names, firearms, explosives","language":"vi"}],"num_samples":100}' \
+    | python3 -m json.tool --no-ensure-ascii
 ```
 Returns separate `bert_continued` (minutes) and `qwen_retrain` (hours) estimates, calibrated from the real run and reflecting the server's active flags.
 
 **3. Generate data + train** (side effect — requires vLLM running on `vllm_port`):
 
 ```bash
-curl -s -X POST localhost:9000/labels/generate \
+curl -sX POST localhost:9000/labels/generate \
     -H "Content-Type: application/json" \
-    -d '{"labels":[{"name":"WEAPON","description":"Weapon names, firearms","language":"vi"}],
-         "num_samples":6000,"vllm_port":8005}'
-# → returns a job_id immediately (training runs in the background)
+    -d '{
+      "labels":[{"name":"WEAPON","description":"Weapon names, firearms, explosives","language":"vi"}],
+      "num_samples": 100
+    }' \
+    | python3 -m json.tool --no-ensure-ascii
+# → returns a job_id immediately (gen data + training run in the background)
 ```
-`language` accepts only `vi` or `zh`.
+`language` accepts only `vi` or `zh`. `vllm_port` defaults to `8005`.
 
 **4. Poll progress:**
 
 ```bash
-curl -s localhost:9000/jobs/<job_id>
+# Replace <job_id> with the value returned in step 3
+curl -s localhost:9000/jobs/<job_id> | python3 -m json.tool --no-ensure-ascii
+
+# Or tail the log file continuously (separate terminal)
+tail -f label_api.log
 ```
 Status: `queued → generating → bert_training → qwen_training → completed`. Inspect `phases.{gen_data,bert_training,qwen_training}` for per-step detail.
 

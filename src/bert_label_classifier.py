@@ -402,6 +402,14 @@ class BertLabelClassifier:
             classifier_head = old_head
             logger.info("No new labels — fine-tuning existing head only.")
 
+        # Clean up old head reference before moving to device
+        del old_head
+        if _cuda_available():
+            import torch as _t
+            _t.cuda.empty_cache()
+            _t.cuda.reset_peak_memory_stats()
+            logger.info("GPU memory cleared before moving model to device")
+
         device = "cuda" if _cuda_available() else "cpu"
         logger.info("Fine-tuning on device: %s", device)
 
