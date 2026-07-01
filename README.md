@@ -108,9 +108,7 @@ My_GLiNER2/
 │   ├── host_vllm.sh              # Khởi động vLLM server (port 18001)
 │   ├── label_api.py              # API thêm nhãn mới (port 9000)
 │   ├── gen_data.py               # Sinh training data mới qua Qwen/vLLM
-│   ├── eval_entities.py          # Strict eval với nervaluate/seqeval
-│   ├── eval_xlmr_classifier.py   # Đánh giá BERT router độc lập
-│   └── train_xlmr_classifier.py  # Train BERT router độc lập
+│   └── label_similarity.py       # So sánh nhãn mới với nhãn hiện có (dùng bởi label_api)
 │
 ├── output/
 │   └── runs/
@@ -326,13 +324,7 @@ python src/run_pipeline.py --qwen-only --qwen-constrained-decoding ...
 | Script | Mục đích |
 |---|---|
 | `scripts/smoke_test.sh` | End-to-end test với data nhỏ |
-| `scripts/eval_entities.py` | Strict eval: nervaluate COR/INC/PAR/MIS + seqeval BIO |
-| `scripts/eval_xlmr_classifier.py` | Đánh giá BERT router: Recall@K, mAP |
-| `scripts/train_xlmr_classifier.py` | Train BERT router độc lập (không qua run_pipeline) |
-| `scripts/show_prompt_parity.py` | Kiểm tra prompt train = prompt serve (byte-for-byte) |
-| `scripts/label_similarity.py` | So sánh nhãn mới với nhãn hiện có (cosine similarity) |
-| `scripts/merge_rich_desc_csv.py` | Gắn mô tả nhãn vào JSONL dataset |
-| `scripts/ner_api_client.py` | Client test NER gateway |
+| `scripts/label_similarity.py` | So sánh nhãn mới với nhãn hiện có — dùng bởi `label_api.py` |
 
 ---
 
