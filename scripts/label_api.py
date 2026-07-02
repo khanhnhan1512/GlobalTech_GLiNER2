@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import sys
 import threading
 import uuid
@@ -785,12 +786,38 @@ def _run_generation(job_id: str, req: GenerateRequest) -> None:
 
     bert_ok = _run_bert_training(job_id, output_files, best_run_dir, new_run_dir)
 
-    # ---- Phase 3: Qwen training (old + gen data) ----
+    # ---- Phase 3: Qwen — copy from best run or retrain ----
     if _SKIP_QWEN_TRAIN:
-        logger.info("[%s] --skip-qwen-train: reusing existing Qwen adapter from %s.", job_id, _BEST_RUN_ID)
-        with _jobs_lock:
-            _jobs[job_id]["phases"]["qwen_training"]["status"] = "skipped"
-        qwen_ok = True  # not a failure — intentionally skipped
+        src_adapter = os.path.join(best_run_dir, "qwen_adapter")
+        dst_adapter = os.path.join(new_run_dir, "qwen_adapter")
+        qwen_ok = True
+        if os.path.isdir(src_adapter):
+            try:
+                shutil.copytree(src_adapter, dst_adapter)
+                logger.info("[%s] Qwen adapter copied: %s → %s", job_id, src_adapter, dst_adapter)
+                with _jobs_lock:
+                    _jobs[job_id]["phases"]["qwen_training"].update({
+                        "status": "copied",
+                        "adapter_dir": dst_adapter,
+                    })
+            except Exception as exc:
+                logger.exception("[%s] Failed to copy Qwen adapter: %s", job_id, exc)
+                with _jobs_lock:
+                    _jobs[job_id]["phases"]["qwen_training"].update({
+                        "status": "error",
+                        "error": f"Copy failed: {exc}",
+                    })
+                qwen_ok = False
+        else:
+            logger.warning(
+                "[%s] --skip-qwen-train: no Qwen adapter found at %s — new run has no Qwen model.",
+                job_id, src_adapter,
+            )
+            with _jobs_lock:
+                _jobs[job_id]["phases"]["qwen_training"].update({
+                    "status": "skipped",
+                    "note": f"Adapter not found at {src_adapter}",
+                })
     else:
         with _jobs_lock:
             _jobs[job_id]["status"] = "qwen_training"
