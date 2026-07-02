@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional
 
 from ner_backend import NERBackend
 
-# Prompt format is shared with training + serving — single source of truth.
+# Prompt format is shared with training + serving - single source of truth.
 from qwen_prompt import (
     SYSTEM_PROMPT as _SYSTEM_PROMPT,
     build_user_message,
@@ -114,13 +114,13 @@ class QwenNERBackend(NERBackend):
         self._device_map = device_map
         self._label_store = label_store
         self._label_store_top_k = label_store_top_k
-        # Mod 2 — label descriptions in the prompt (must match training).
+        # Mod 2 - label descriptions in the prompt (must match training).
         self._descriptions = descriptions or {}
         self._use_descriptions = use_descriptions
         # Descriptioned prompts are much longer (~20 defs); a 1024 input cap would
         # truncate the Text. Give the input more room when descriptions are on.
         self._max_input_len = 2048 if use_descriptions else 1024
-        # Mod 3 — constrained decoding (per-example label enum). Lazily probed.
+        # Mod 3 - constrained decoding (per-example label enum). Lazily probed.
         self._constrained = constrained_decoding
         self._constrained_ready: Optional[bool] = None  # None=unprobed, True/False after
 
@@ -147,7 +147,7 @@ class QwenNERBackend(NERBackend):
             ) from exc
 
         # Use local_files_only when adapter dir exists (avoids HuggingFace hub
-        # timeout on networks without internet access — ~30s wasted per retry).
+        # timeout on networks without internet access - ~30s wasted per retry).
         _local_only = os.path.isdir(self._adapter_dir)
 
         logger.info("Loading Qwen tokenizer from adapter: %s", self._adapter_dir)
@@ -297,7 +297,7 @@ class QwenNERBackend(NERBackend):
                 done = min(i + batch_size, total)
                 pct = done / total * 100
                 logger.info(
-                    "Inference progress: %d/%d examples (%.1f%%) — batch %d/%d",
+                    "Inference progress: %d/%d examples (%.1f%%) - batch %d/%d",
                     done, total, pct, batch_idx + 1, total_batches,
                 )
 
@@ -314,7 +314,7 @@ class QwenNERBackend(NERBackend):
         entity_types: List[str],
         per_example_labels: Optional[List[List[str]]],
     ) -> List[str]:
-        """Per-text candidate label LIST — used for both the prompt and (in
+        """Per-text candidate label LIST - used for both the prompt and (in
         constrained mode) the JSON-schema enum.
           - Open-label mode (label_store set): the retrieved labels for this text.
           - Closed-label / fallback: the global list, capped to avoid overflow.
@@ -357,7 +357,7 @@ class QwenNERBackend(NERBackend):
         import torch
 
         # --- Mod 3: constrained decoding. Each example has its OWN label enum, so
-        # we generate per example (effectively batch=1) — slower, but guarantees
+        # we generate per example (effectively batch=1) - slower, but guarantees
         # valid JSON + in-enum labels. Only engages if lm-format-enforcer loads.
         if self._constrained and self._constrained_backend_ready():
             return [
@@ -387,7 +387,7 @@ class QwenNERBackend(NERBackend):
         attention_mask = inputs["attention_mask"].to(device)
         input_len = input_ids.shape[1]
 
-        # Resolve EOS token id(s) — Qwen2.5 GenerationConfig has a list
+        # Resolve EOS token id(s) - Qwen2.5 GenerationConfig has a list
         eos_id = self._model.generation_config.eos_token_id
         if eos_id is None:
             eos_id = self._tokenizer.eos_token_id
@@ -416,7 +416,7 @@ class QwenNERBackend(NERBackend):
         return results
 
     # -----------------------------------------------------------------------
-    # Mod 3 — constrained decoding helpers (HF generate path)
+    # Mod 3 - constrained decoding helpers (HF generate path)
     # -----------------------------------------------------------------------
     def _constrained_backend_ready(self) -> bool:
         """Probe lm-format-enforcer once. Returns False (and logs) if unavailable
@@ -431,13 +431,13 @@ class QwenNERBackend(NERBackend):
             self._constrained_ready = True
             logger.info(
                 "Mod3: constrained decoding ON (lm-format-enforcer). Generation runs "
-                "per-example (batch=1) — slower but guarantees valid JSON + in-enum labels."
+                "per-example (batch=1) - slower but guarantees valid JSON + in-enum labels."
             )
         except Exception as exc:  # noqa: BLE001
             self._constrained_ready = False
             logger.warning(
                 "Mod3: constrained decoding requested but lm-format-enforcer is "
-                "unavailable (%s) — falling back to UNCONSTRAINED. "
+                "unavailable (%s) - falling back to UNCONSTRAINED. "
                 "Install: pip install lm-format-enforcer",
                 exc,
             )

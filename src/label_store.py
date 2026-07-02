@@ -11,7 +11,7 @@ Two strategies are provided:
 2. FrequencyLabelSelector (strategy='frequency')
    Counts label occurrences in training data; returns the same top-K
    most-frequent labels for every example.
-   Recall@100 ~80% — dramatically better than FAISS for this task.
+   Recall@100 ~80% - dramatically better than FAISS for this task.
    No GPU, no embeddings, sub-millisecond inference overhead.
 
 Usage
@@ -53,7 +53,7 @@ _LABELS_FILE = "label_store_labels.json"
 _EMBEDDINGS_FILE = "label_store_embeddings.npy"
 _FREQ_FILE = "label_freq.json"
 
-# Default sentence-transformer model — multilingual, handles Vietnamese well
+# Default sentence-transformer model - multilingual, handles Vietnamese well
 _DEFAULT_EMBED_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
 
@@ -281,7 +281,7 @@ def _load_labels_csv(path: str) -> Tuple[List[str], List[str]]:
 
 
 # ---------------------------------------------------------------------------
-# FrequencyLabelSelector — strategy='frequency'
+# FrequencyLabelSelector - strategy='frequency'
 # ---------------------------------------------------------------------------
 
 class FrequencyLabelSelector:
@@ -349,9 +349,9 @@ class FrequencyLabelSelector:
                     continue
 
                 # Support multiple JSONL formats:
-                # 1. {"entities": {label: [mentions]}}            — evaluate.py format
-                # 2. {"entities": [{text, label}]}                — flat format
-                # 3. {"output": {"entities": {label: [mentions]}}}— train_merged.jsonl (Qwen SFT)
+                # 1. {"entities": {label: [mentions]}}            - evaluate.py format
+                # 2. {"entities": [{text, label}]}                - flat format
+                # 3. {"output": {"entities": {label: [mentions]}}}- train_merged.jsonl (Qwen SFT)
                 entities = obj.get("entities")
                 if entities is None:
                     out = obj.get("output")
@@ -406,14 +406,14 @@ class FrequencyLabelSelector:
         return os.path.exists(os.path.join(save_dir, _FREQ_FILE))
 
     # ------------------------------------------------------------------
-    # Retrieval — same interface as LabelVectorStore
+    # Retrieval - same interface as LabelVectorStore
     # ------------------------------------------------------------------
 
     def retrieve_batch(
         self,
         texts: List[str],
         top_k: int = 100,
-        embedder=None,  # ignored — kept for API compatibility
+        embedder=None,  # ignored - kept for API compatibility
     ) -> List[List[str]]:
         """Return the same top-K most frequent labels for every text.
 
@@ -421,7 +421,7 @@ class FrequencyLabelSelector:
         ----------
         texts  : list of input texts (only used to determine batch size)
         top_k  : number of labels to return per example
-        embedder : unused — kept for drop-in compatibility with LabelVectorStore
+        embedder : unused - kept for drop-in compatibility with LabelVectorStore
 
         Returns
         -------

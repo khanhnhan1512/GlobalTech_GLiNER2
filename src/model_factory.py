@@ -30,18 +30,18 @@ def load_qwen_backend(cfg: "PipelineConfig") -> "QwenNERBackend":
     if cfg.label_strategy == "bert":
         from bert_label_classifier import BertLabelClassifier
         if BertLabelClassifier.exists(cfg.run_dir):
-            logger.info("BERT label classifier found — loading on CPU.")
+            logger.info("BERT label classifier found - loading on CPU.")
             label_store = BertLabelClassifier.load_cpu(cfg.run_dir)
         else:
-            logger.info("No BERT label classifier in run_dir — closed-label mode.")
+            logger.info("No BERT label classifier in run_dir - closed-label mode.")
     elif cfg.label_strategy == "frequency" and FrequencyLabelSelector.exists(cfg.run_dir):
-        logger.info("Frequency label selector found — loading.")
+        logger.info("Frequency label selector found - loading.")
         label_store = FrequencyLabelSelector.load(cfg.run_dir)
     elif cfg.label_strategy not in ("frequency", "bert") and LabelVectorStore.exists(cfg.run_dir):
-        logger.info("FAISS label store found — loading.")
+        logger.info("FAISS label store found - loading.")
         label_store = LabelVectorStore.load(cfg.run_dir)
     else:
-        logger.info("No label selector (strategy=%s) — closed-label mode.", cfg.label_strategy)
+        logger.info("No label selector (strategy=%s) - closed-label mode.", cfg.label_strategy)
 
     from qwen_prompt import load_prompt_config, load_label_descriptions, load_label_descriptions_csv
     pcfg = load_prompt_config(cfg.run_dir)

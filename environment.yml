@@ -9,7 +9,7 @@ dependencies:
     - pip
     - pip:
         # -------------------------------------------------------
-        # Core NER library  (local package — must be cloned)
+        # Core NER library  (local package - must be cloned)
         # -------------------------------------------------------
         - -e ./GLiNER2
 
@@ -45,15 +45,15 @@ dependencies:
 
         # -------------------------------------------------------
         # API serving  (scripts/ner_proxy.py + api_server.py)
-        # vLLM hosted separately (own script/env) — not pinned here.
+        # vLLM hosted separately (own script/env) - not pinned here.
         # -------------------------------------------------------
         - fastapi>=0.110.0
         - uvicorn>=0.29.0
         - httpx>=0.27.0
 
         # -------------------------------------------------------
-        # Qwen fine-tuned NER  (Approach C — QLoRA SFT)
-        # trl>=1.0.0,<2.0.0 required — see requirements.txt for details
+        # Qwen fine-tuned NER  (Approach C - QLoRA SFT)
+        # trl>=1.0.0,<2.0.0 required - see requirements.txt for details
         # trl 2.0 removed DataCollatorForCompletionOnlyLM from public namespace
         # -------------------------------------------------------
         - trl>=1.0.0,<2.0.0

@@ -254,7 +254,7 @@ def _extract_predictions_with_scores(
     except TypeError:
         # Fallback: model may not support include_confidence
         logger.warning(
-            "include_confidence not supported — falling back to per-threshold inference"
+            "include_confidence not supported - falling back to per-threshold inference"
         )
         return []
     except Exception as exc:
@@ -409,7 +409,7 @@ def evaluate(
     batch_size  : inference batch size
     phase       : label for this evaluation run ("phase1_baseline" etc.)
     model_name  : string identifier for the model (for report)
-    schema      : optional {label_name: description} — when provided the model
+    schema      : optional {label_name: description} - when provided the model
                   receives the description strings for inference (matching the
                   training signal) and predictions are remapped back to label
                   names before scoring.  Required when the model was trained
@@ -449,7 +449,7 @@ def evaluate(
 
     if scored_preds:
         result.inference_time_sec = time.perf_counter() - _t0
-        logger.info("[%s] Single-pass succeeded — applying %d thresholds post-hoc.", phase, len(thresholds))
+        logger.info("[%s] Single-pass succeeded - applying %d thresholds post-hoc.", phase, len(thresholds))
         for thresh in thresholds:
             pred_sets = _apply_threshold(scored_preds, thresh)
             metrics = _compute_threshold_metrics(gold_sets, pred_sets, thresh, entity_types)

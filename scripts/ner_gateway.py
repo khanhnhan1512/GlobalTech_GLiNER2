@@ -1,5 +1,5 @@
 """
-Full-pipeline NER gateway — the SINGLE entry point for end users (e.g. a demo).
+Full-pipeline NER gateway - the SINGLE entry point for end users (e.g. a demo).
 
 This is the piece that makes the served system behave EXACTLY like the
 open_1k_v1 pipeline did at eval time:
@@ -21,7 +21,7 @@ open_1k_v1 pipeline did at eval time:
        ▼
     entities (filtered to the routed labels)
 
-Why this exists: vLLM + ner_proxy only run the Qwen half — they expect the
+Why this exists: vLLM + ner_proxy only run the Qwen half - they expect the
 caller to already know the labels. The BERT router (which picks the right
 labels out of 1000) lived only in the offline train/eval code. This gateway
 puts it back into the live serving path, so the numbers a user sees match the
@@ -94,7 +94,7 @@ PORT = int(os.getenv("NER_GATEWAY_PORT", "18003"))
 # training uses) so serving never drifts from what the model was trained on.
 _SYSTEM_PROMPT = SYSTEM_PROMPT
 
-# Mod 2 — reproduce the trained prompt contract (label descriptions). The flag +
+# Mod 2 - reproduce the trained prompt contract (label descriptions). The flag +
 # description map were persisted to RUN_DIR at train time; env vars can override.
 _PROMPT_CFG = load_prompt_config(RUN_DIR)
 _ENV_DESC = os.getenv("NER_USE_DESCRIPTIONS")
@@ -103,7 +103,7 @@ USE_DESCRIPTIONS = (
     else bool(_PROMPT_CFG.get("use_label_descriptions", False))
 )
 DESCRIPTIONS: Dict[str, str] = load_label_descriptions(RUN_DIR)
-# Mod 3 — constrained decoding: ask vLLM for guided JSON (label enum per request).
+# Mod 3 - constrained decoding: ask vLLM for guided JSON (label enum per request).
 CONSTRAINED = os.getenv("NER_CONSTRAINED", "0") == "1"
 
 logging.basicConfig(
@@ -117,7 +117,7 @@ logger.info("Loading BERT label router from %s (CPU) ...", RUN_DIR)
 _BERT: BertLabelClassifier = BertLabelClassifier.load_cpu(RUN_DIR)
 logger.info("BERT router ready: %d labels, top_k=%d", len(_BERT), TOP_K)
 
-app = FastAPI(title="Open-NER 1K — Full Pipeline Gateway")
+app = FastAPI(title="Open-NER 1K - Full Pipeline Gateway")
 
 
 class NERRequest(BaseModel):
@@ -187,12 +187,12 @@ async def ner(req: NERRequest) -> Dict[str, Any]:
             {"role": "user", "content": build_user_message(
                 text, selected, DESCRIPTIONS, USE_DESCRIPTIONS)},
         ],
-        "temperature": 0,     # greedy — matches training (do_sample=False)
+        "temperature": 0,     # greedy - matches training (do_sample=False)
         "top_p": 1.0,
         "max_tokens": MAX_TOKENS,
         "stream": False,
     }
-    # Mod 3 — constrained decoding: vLLM restricts output to valid JSON whose
+    # Mod 3 - constrained decoding: vLLM restricts output to valid JSON whose
     # `label` is one of the routed labels. Forwarded as-is by ner_proxy.
     if CONSTRAINED:
         schema = build_entity_label_schema(selected)
@@ -256,7 +256,7 @@ if __name__ == "__main__":
     if USE_DESCRIPTIONS and not DESCRIPTIONS:
         logger.warning(
             "  USE_DESCRIPTIONS is on but NO descriptions found in %s "
-            "(qwen_label_descriptions.json) — prompts will fall back to label names, "
+            "(qwen_label_descriptions.json) - prompts will fall back to label names, "
             "which may NOT match training. Copy that file into the gateway's RUN_DIR.",
             RUN_DIR,
         )

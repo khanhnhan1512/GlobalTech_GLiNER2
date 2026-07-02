@@ -35,7 +35,7 @@ TIMEOUT_S = float(os.getenv("NER_PROXY_TIMEOUT", "30"))
 MAX_TOKENS = int(os.getenv("NER_PROXY_MAX_TOKENS", "256"))
 # Force greedy decoding (temperature=0) to match how the model was trained/
 # evaluated (do_sample=False). The caller usually omits temperature, so vLLM
-# would otherwise sample at its default (0.7/1.0) — off-distribution for this
+# would otherwise sample at its default (0.7/1.0) - off-distribution for this
 # SFT'd model, which leaks off-spec labels and risks non-terminating draws.
 FORCE_GREEDY = os.getenv("NER_PROXY_FORCE_GREEDY", "1") == "1"
 # Drop entities whose label is not in the caller's requested "Entity types".
@@ -59,7 +59,7 @@ _VI_UPPER = (
     "ÙÚỦŨỤƯỪỨỬỮỰ"
     "ỲÝỶỸỴ"
 )
-_DASH_SPLITTER = re.compile(r"\s+[—–]\s+")
+_DASH_SPLITTER = re.compile(r"\s+[-–]\s+")
 _SENT_SPLITTER = re.compile(rf"(?<=[.!?])\s+(?=[{_VI_UPPER}0-9])")
 
 
@@ -92,7 +92,7 @@ def _extract_ner_payload(user_content: str) -> Optional[Tuple[str, str]]:
     """Return (types_block, text) if the user message matches an NER prompt, else None.
 
     ``types_block`` is the verbatim "Entity types: ..." block (single-line names OR
-    the multi-line "- LABEL: desc" form) — reused as-is when rebuilding per-sentence
+    the multi-line "- LABEL: desc" form) - reused as-is when rebuilding per-sentence
     sub-requests so the prompt the model sees never drifts.
     """
     if not isinstance(user_content, str):
@@ -206,7 +206,7 @@ def _build_split_bodies(
 ) -> List[Dict[str, Any]]:
     """Clone request body N times, replace user message's `Text: ...` per sentence.
 
-    The captured ``types_block`` (verbatim "Entity types: ..." — including any Mod 2
+    The captured ``types_block`` (verbatim "Entity types: ..." - including any Mod 2
     descriptions) is re-injected unchanged; only the Text part swaps per sentence.
     Everything else is preserved: system prompt, model, temperature, guided_json, etc.
     """
@@ -216,14 +216,14 @@ def _build_split_bodies(
         clone["messages"][user_idx]["content"] = (
             f"{types_block}\n\nText: {sent}"
         )
-        # Always disable streaming for sub-requests — we merge before responding.
+        # Always disable streaming for sub-requests - we merge before responding.
         clone["stream"] = False
         # Bound generation so a runaway sentence can't hang the whole request.
         # `is None` (not falsy) so an explicit max_tokens:0 isn't silently overridden.
         if clone.get("max_tokens") is None:
             clone["max_tokens"] = MAX_TOKENS
         # Match training-time greedy decoding (do_sample=False). Only inject when
-        # the caller omitted temperature — respect an explicit client choice.
+        # the caller omitted temperature - respect an explicit client choice.
         if FORCE_GREEDY and clone.get("temperature") is None:
             clone["temperature"] = 0
             clone["top_p"] = 1.0
@@ -351,7 +351,7 @@ async def chat_completions(request: Request) -> Response:
     sub_bodies = _build_split_bodies(body, user_idx, types_block, sentences)
     sem = asyncio.Semaphore(MAX_WORKERS)
     # trust_env=False: ignore HTTP_PROXY/HTTPS_PROXY/no_proxy env vars. Corporate
-    # HPC proxies often route 127.0.0.1 through themselves and hang — disabling
+    # HPC proxies often route 127.0.0.1 through themselves and hang - disabling
     # env detection forces direct localhost connection.
     async with httpx.AsyncClient(trust_env=False) as client:
         try:
@@ -463,7 +463,7 @@ async def _pure_proxy(
 
 
 # ---------------------------------------------------------------------------
-# Entrypoint — `python scripts/ner_proxy.py`
+# Entrypoint - `python scripts/ner_proxy.py`
 # ---------------------------------------------------------------------------
 if __name__ == "__main__":
     import uvicorn

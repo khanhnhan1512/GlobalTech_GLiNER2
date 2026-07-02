@@ -1,4 +1,4 @@
-# Vietnamese NER Pipeline — BERT → Qwen
+# Vietnamese NER Pipeline - BERT → Qwen
 
 Named Entity Recognition (NER) pipeline for multilingual text (VI / ZH / EN).  
 Architecture: **XLM-RoBERTa** selects top-K candidate labels → **Qwen2.5-1.5B** (QLoRA) extracts entities as JSON.
@@ -54,24 +54,24 @@ pip install -r requirements.txt
 ## Quick Start
 
 ```bash
-cd src
-
 # Full pipeline: split data → train BERT → train Qwen → eval
-python run_pipeline.py --qwen-only \
-    --train-file ../data/train/train_final_85_rich_desc.jsonl \
-    --test-file  ../data/test/test_final_15_rich_desc.jsonl \
+# (this is the exact command used to produce the current best run: open_cross_rich_v3)
+python src/run_pipeline.py --qwen-only \
+    --train-file data/train/train_final_85_rich_desc.jsonl \
+    --test-file  data/test/test_final_15_rich_desc.jsonl \
     --label-strategy bert \
-    --run-id my_run_v1
+    --run-id open_cross_rich_v3
 
-# Smoke test (500 train samples, 100 test samples, 1 epoch — ~35 min)
+# Smoke test (500 train samples, 100 test samples, 1 epoch - ~35 min)
 bash scripts/smoke_test.sh
 bash scripts/smoke_test.sh --freq   # faster, skips BERT training
 ```
 
 Results are saved to `output/runs/<run_id>/`:
-- `phase_qwen_results.json` — F1/P/R per label
-- `phase_qwen_results.csv` — CSV table
-- `qwen_adapter/best/` — trained LoRA adapter
+- `phase_qwen_results.json` - F1/P/R per label
+- `phase_qwen_results.csv` - CSV table
+- `qwen_adapter/best/` - trained LoRA adapter
+- `bert_label_classifier/` - trained BERT classifier
 
 ---
 
@@ -86,7 +86,7 @@ GlobalTech_GLiNER2/
 │       └── test_final_15_rich_desc.jsonl    # 55k examples
 │
 ├── src/                          # Core pipeline logic
-│   ├── run_pipeline.py           # Entry point — CLI orchestrator
+│   ├── run_pipeline.py           # Entry point - CLI orchestrator
 │   ├── config.py                 # All config, PipelineConfig dataclass
 │   ├── bert_label_classifier.py  # BERT router: train + inference
 │   ├── label_store.py            # FrequencyLabelSelector + LabelVectorStore (FAISS)
@@ -110,16 +110,36 @@ GlobalTech_GLiNER2/
 │
 ├── output/
 │   └── runs/
-│       └── <run_id>/             # Each run has its own directory — no overwrites
-│           ├── train_merged_train_split.jsonl
-│           ├── train_merged_val_split.jsonl
-│           ├── qwen_adapter/best/
-│           ├── phase_qwen_results.json
-│           └── phase_qwen_results.csv
+│       └── <run_id>/             # Each run has its own directory - no overwrites
 │
 ├── requirements.txt
 └── environment.yml
 ```
+
+---
+
+## Run ID
+
+A **run ID** is a unique name for one execution of the pipeline. Each run gets its own isolated directory at `output/runs/<run_id>/` containing all artifacts: the BERT classifier, Qwen adapter, and eval results - completely independent of other runs.
+
+Create a new run when:
+- Changing the architecture (label strategy, LoRA rank, number of epochs…)
+- Training on a new or expanded dataset
+- Experimenting with different hyperparameters
+
+**Current best run:** `open_cross_rich_v3`
+- Train: `data/train/train_final_85_rich_desc.jsonl` (~313k examples)
+- Test: `data/test/test_final_15_rich_desc.jsonl` (~55k examples)
+
+```bash
+python src/run_pipeline.py --qwen-only \
+    --train-file data/train/train_final_85_rich_desc.jsonl \
+    --test-file  data/test/test_final_15_rich_desc.jsonl \
+    --label-strategy bert \
+    --run-id open_cross_rich_v3
+```
+
+When adding new labels via the Label API, the system automatically creates a new run named `open_cross_rich_v3_add_<job>` - an upgrade of `open_cross_rich_v3` with a BERT classifier fine-tuned on the new label data and a Qwen adapter that is either copied or retrained.
 
 ---
 
@@ -131,8 +151,6 @@ GlobalTech_GLiNER2/
 | **Phase 2** | Train BERT label classifier (XLM-R multi-label) | ~2.3h on 313k samples (3 epochs) |
 | **Phase 3** | Qwen QLoRA SFT (4-bit NF4) + hard-negative mining | ~18h/epoch (~56h for 3 epochs, full data) |
 | **Phase 4** | Qwen eval on test set | ~14h on 55k samples (~0.9s/sample) |
-
-> Qwen is the bottleneck. Use `--qwen-max-samples` to cut this sharply (e.g. 50k samples ≈ 10.5h instead of 56h).
 
 ### All CLI Flags
 
@@ -195,17 +213,17 @@ Each JSONL line is one example:
 }
 ```
 
-`entity_descriptions` (present in `_rich_desc.jsonl` files) is used by **Mod 2** — injecting label descriptions into the prompt so Qwen can better distinguish entity types.
+`entity_descriptions` (present in `_rich_desc.jsonl` files) is used by **Mod 2** - injecting label descriptions into the prompt so Qwen can better distinguish entity types.
 
 ---
 
 ## Three Label Selection Strategies
 
-| Strategy | Recall | Speed | When to use |
-|---|---|---|---|
-| `bert` | @15 ≈ 85–90% | Needs ~2–4h training; fast inference | **Production — best results** |
-| `frequency` | @100 ≈ 80% | No training, instant build | Smoke test, quick bootstrap |
-| `faiss` | @20 ≈ 5% | Requires embedding; slower | Rarely used |
+| Strategy | Speed | When to use |
+|---|---|---|
+| `bert` | Needs ~2–4h training; fast inference | **Production - best results** |
+| `frequency` | No training, instant build | Smoke test, quick bootstrap |
+| `faiss` | Requires embedding; slower | Rarely used |
 
 Switch strategy with `--label-strategy bert` (or `frequency` / `faiss`).
 
@@ -255,7 +273,7 @@ curl -X POST http://localhost:18003/ner \
 
 ## Adding New Labels (Label API)
 
-`scripts/label_api.py` is a REST API that automates adding a new entity type to the current best model (`open_cross_rich_v3`). After generating data it **automatically continues training BERT + Qwen**. Merging the data into the main train file is **manual** — merge only after you have verified the new model's quality.
+`scripts/label_api.py` is a REST API that automates adding a new entity type to the current best model (`open_cross_rich_v3`). After generating data it **automatically continues training BERT + Qwen**. Merging the data into the main train file is **manual** - merge only after you have verified the new model's quality.
 
 ### Startup
 
@@ -286,7 +304,7 @@ tail -f label_api.log
 | `--best-run-id` | `open_cross_rich_v3` | Run holding the BERT + Qwen models to continue from (MUST have both) |
 | `--original-train-file` | `train_final_85_rich_desc.jsonl` | Base data for Qwen retrain + the label registry used for similarity checks |
 | `--test-file` | (empty) | Validation set for Qwen (absent → 5% split from combined) |
-| `--qwen-max-samples` | `0` (all) | Cap Qwen training samples — cuts time sharply |
+| `--qwen-max-samples` | `0` (all) | Cap Qwen training samples - cuts time sharply |
 | `--qwen-epochs` | `3` | Qwen epochs |
 | `--skip-qwen-train` | off | **Fast path**: train BERT only, reuse the existing Qwen adapter as-is |
 | `--skip-training` | off | Generate data only, no training |
@@ -296,7 +314,7 @@ tail -f label_api.log
 
 > **Display tip:** If `jq` is not available, append `| python3 -m json.tool --no-ensure-ascii` to each command to pretty-print JSON with correct Unicode. For Python < 3.9: `| python3 -c "import sys,json; print(json.dumps(json.load(sys.stdin), ensure_ascii=False, indent=2))"`.
 
-**1. Check the label** — compared against the 41 real labels in the training set (no side effect):
+**1. Check the label** - compared against the 41 real labels in the training set (no side effect):
 
 ```bash
 curl -sX POST localhost:9000/labels/check \
@@ -316,7 +334,7 @@ curl -sX POST localhost:9000/labels/estimate \
 ```
 Returns separate `bert_continued` (minutes) and `qwen_retrain` (hours) estimates, calibrated from the real run and reflecting the server's active flags.
 
-**3. Generate data + train** (side effect — requires vLLM running on `vllm_port`):
+**3. Generate data + train** (side effect - requires vLLM running on `vllm_port`):
 
 ```bash
 curl -sX POST localhost:9000/labels/generate \
@@ -346,7 +364,7 @@ Status: `queued → generating → bert_training → qwen_training → completed
 ```
 gen data (vLLM) → data/generated/<job_id>/synthetic_<lang>_<label>.jsonl
      │
-     ▼ BERT: build_continued() — continues training on the GEN DATA (2 epochs, ~minutes)
+     ▼ BERT: build_continued() - continues training on the GEN DATA (2 epochs, ~minutes)
      │        expands the head for the new label, backs up the old model first
      │
      ▼ Qwen: (unless --skip-qwen-train)
@@ -360,12 +378,12 @@ gen data (vLLM) → data/generated/<job_id>/synthetic_<lang>_<label>.jsonl
 
 | Configuration | Total training time |
 |---|---|
-| `--skip-qwen-train` (BERT only) | **~5 min** ✅ recommended |
+| `--skip-qwen-train` (BERT only) | **~5 min** |
 | `--qwen-max-samples 30000` | ~6.5h |
 | `--qwen-max-samples 50000` | ~11h |
 | Full data (default) | ~69h |
 
-> BERT **must** be retrained (it selects the top-K labels, so it has to learn the new one). Qwen usually does NOT need a retrain because it reads the label description in the prompt and recognises the new label zero-shot — retrain only when the new label overlaps semantically with an existing one or you need higher precision.
+> BERT **must** be retrained (it selects the top-K labels, so it has to learn the new one). Qwen usually does NOT need a retrain because it reads the label description in the prompt and recognises the new label zero-shot - retrain only when the new label overlaps semantically with an existing one or you need higher precision.
 
 ### After training completes
 
@@ -409,7 +427,7 @@ Higher `top_k` → better recall but longer prompts → slower Qwen inference. O
 Edit in [src/config.py](src/config.py):
 
 ```python
-qwen_lora_r: int = 16        # rank — increase to 32/64 for more model capacity
+qwen_lora_r: int = 16        # rank - increase to 32/64 for more model capacity
 qwen_lora_alpha: float = 32  # typically = 2 × lora_r
 qwen_lora_dropout: float = 0.05
 ```
@@ -423,7 +441,7 @@ python src/run_pipeline.py --qwen-only --qwen-no-label-descriptions ...
 # Random negatives instead of hard negatives (Mod 1 ablation)
 python src/run_pipeline.py --qwen-only --qwen-no-hard-negatives ...
 
-# Constrained decoding (Mod 3 — ~5x slower)
+# Constrained decoding (Mod 3 - ~5x slower)
 python src/run_pipeline.py --qwen-only --qwen-constrained-decoding ...
 ```
 
@@ -434,14 +452,12 @@ python src/run_pipeline.py --qwen-only --qwen-constrained-decoding ...
 | Script | Purpose |
 |---|---|
 | `scripts/smoke_test.sh` | End-to-end test with small data |
-| `scripts/label_similarity.py` | Compare a new label against existing ones — used internally by `label_api.py` |
+| `scripts/label_similarity.py` | Compare a new label against existing ones - used internally by `label_api.py` |
 
 ---
 
 ## Technical Notes
 
-- **Prompt parity**: `src/qwen_prompt.py` is the single source of truth for the prompt format. Training, offline eval, and serving all call the same function — no drift possible.
+- **Prompt parity**: `src/qwen_prompt.py` is the single source of truth for the prompt format. Training, offline eval, and serving all call the same function - no drift possible.
 - **NaN guard**: `GradGuardedTrainer` in `qwen_train.py` skips the optimizer step when gradients are NaN (common with bf16 + QLoRA), protecting the adapter from corruption.
-- **PyTorch 2.6 compat**: `_guarded_step` is wrapped with `types.MethodType` so `step.__func__` exists — avoids a crash in `patch_track_step_called`.
-- **Seq length auto-raise**: When Mod 2 (descriptions) is enabled, `max_seq_length` is automatically raised from 512 to 1024 to prevent truncation of the assistant target, which causes NaN loss.
 - **Run isolation**: Each run has its own directory `output/runs/<run_id>/`. Multiple experiments can run in parallel without conflicts.

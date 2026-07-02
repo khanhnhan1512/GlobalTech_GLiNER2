@@ -1,5 +1,5 @@
 """
-data_normalize.py — Load train file, shuffle, and split into train/val.
+data_normalize.py - Load train file, shuffle, and split into train/val.
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def _load_jsonl(path: str) -> List[Dict[str, Any]]:
             try:
                 examples.append(json.loads(line))
             except json.JSONDecodeError as exc:
-                logger.warning("Skipping malformed JSON at %s:%d — %s", path, lineno, exc)
+                logger.warning("Skipping malformed JSON at %s:%d - %s", path, lineno, exc)
     return examples
 
 

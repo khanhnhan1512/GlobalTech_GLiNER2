@@ -1,17 +1,17 @@
 """
-label_api.py — API thêm label mới vào open_cross_rich_v3.
+label_api.py - API thêm label mới vào open_cross_rich_v3.
 
 User flow:
-  1. POST /labels/check   — gửi danh sách label mới, nhận kết quả so sánh với label hiện có
-  2. POST /labels/generate — gửi các label đã xác nhận muốn thêm (kèm ngôn ngữ),
+  1. POST /labels/check   - gửi danh sách label mới, nhận kết quả so sánh với label hiện có
+  2. POST /labels/generate - gửi các label đã xác nhận muốn thêm (kèm ngôn ngữ),
                              nhận ước tính thời gian + bắt đầu sinh data ngay
-  3. GET  /jobs/{job_id}  — theo dõi tiến độ sinh data
+  3. GET  /jobs/{job_id}  - theo dõi tiến độ sinh data
 
 Auxiliary:
-  GET  /health            — kiểm tra server + danh sách canonical labels
-  GET  /labels/canonical  — danh sách label đang dùng với mô tả
-  POST /labels/estimate   — ước tính thời gian (không có side effect)
-  GET  /jobs              — danh sách tất cả jobs
+  GET  /health            - kiểm tra server + danh sách canonical labels
+  GET  /labels/canonical  - danh sách label đang dùng với mô tả
+  POST /labels/estimate   - ước tính thời gian (không có side effect)
+  GET  /jobs              - danh sách tất cả jobs
 
 Run:
   conda activate ner-pipeline
@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 # ---------------------------------------------------------------------------
-# Path setup — MUST come before any local imports
+# Path setup - MUST come before any local imports
 # ---------------------------------------------------------------------------
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 _PROJECT_ROOT = _SCRIPTS_DIR.parent
@@ -66,7 +66,7 @@ BATCH_SIZE = 10
 # Calibrate this after first real run: actual_minutes / (num_samples / BATCH_SIZE)
 GEN_SECONDS_PER_BATCH = 6.0
 
-# Training-time estimates — CALIBRATED from the real open_cross_rich_v3 run
+# Training-time estimates - CALIBRATED from the real open_cross_rich_v3 run
 # (main.log). BERT: xlm-r-base multi-label, batch 32, ~0.29 s/step. Qwen: QLoRA
 # 1.5B, effective batch 8 (batch 2 × grad-accum 4), ~2.0 s/step, plus hard-negative
 # mining via the BERT retriever at ~0.022 s/text.
@@ -82,14 +82,14 @@ QWEN_SEC_PER_STEP         = 2.0
 QWEN_MINING_SEC_PER_TEXT  = 0.022
 
 # ---------------------------------------------------------------------------
-# Model label registry — populated at startup from the best run's training data
+# Model label registry - populated at startup from the best run's training data
 # ---------------------------------------------------------------------------
 
 _BEST_RUN_ID: str = "open_cross_rich_v3"
 _MODEL_LABEL_REGISTRY: Dict[str, str] = {}   # {LABEL_NAME: description}
 
 # ---------------------------------------------------------------------------
-# Training config — set at startup from CLI args
+# Training config - set at startup from CLI args
 # ---------------------------------------------------------------------------
 
 _ORIGINAL_TRAIN_FILE: str = ""   # --original-train-file (for Qwen combined train)
@@ -104,10 +104,10 @@ def _load_label_registry(train_file: str, max_scan_lines: int = 10_000) -> Dict[
     """Build {LABEL_NAME: description} from a training JSONL file.
 
     Reads entity_descriptions from each example. Stops after max_scan_lines
-    (0 = all lines) — with shuffled data 10k lines is enough to see all labels.
+    (0 = all lines) - with shuffled data 10k lines is enough to see all labels.
     """
     if not train_file or not Path(train_file).exists():
-        logger.warning("Train file not found: %s — label registry will be empty.", train_file)
+        logger.warning("Train file not found: %s - label registry will be empty.", train_file)
         return {}
 
     registry: Dict[str, str] = {}
@@ -203,7 +203,7 @@ def _run_bert_training(job_id: str, gen_files: List[str], best_run_dir: str, new
 
         if not BertLabelClassifier.exists(best_run_dir):
             msg = f"No existing BERT classifier at {best_run_dir}"
-            logger.warning("[%s] BERT: %s — skipping.", job_id, msg)
+            logger.warning("[%s] BERT: %s - skipping.", job_id, msg)
             with _jobs_lock:
                 _jobs[job_id]["phases"]["bert_training"].update({"status": "skipped", "error": msg})
             return False
@@ -257,7 +257,7 @@ def _run_qwen_training(job_id: str, gen_files: List[str], new_run_dir: str) -> b
         if _ORIGINAL_TRAIN_FILE and os.path.exists(_ORIGINAL_TRAIN_FILE):
             sources.append(_ORIGINAL_TRAIN_FILE)
         else:
-            logger.warning("[%s] Qwen: --original-train-file not set — training on gen data only.", job_id)
+            logger.warning("[%s] Qwen: --original-train-file not set - training on gen data only.", job_id)
         sources.extend(f for f in gen_files if os.path.exists(f))
         n_total = _combine_jsonl_files(sources, combined_train)
         logger.info("[%s] Qwen: combined train → %d samples → %s", job_id, n_total, combined_train)
@@ -368,9 +368,9 @@ app = FastAPI(
     description=(
         "API thêm label NER mới vào model open_cross_rich_v3.\n\n"
         "**Flow chuẩn:**\n"
-        "1. `POST /labels/check` — xem label mới có tương tự label cũ không\n"
-        "2. `POST /labels/generate` — xác nhận add + chọn ngôn ngữ → nhận ước tính thời gian + bắt đầu sinh data\n"
-        "3. `GET /jobs/{job_id}` — theo dõi tiến độ"
+        "1. `POST /labels/check` - xem label mới có tương tự label cũ không\n"
+        "2. `POST /labels/generate` - xác nhận add + chọn ngôn ngữ → nhận ước tính thời gian + bắt đầu sinh data\n"
+        "3. `GET /jobs/{job_id}` - theo dõi tiến độ"
     ),
     version="1.0.0",
 )
@@ -405,7 +405,7 @@ def _ceil_div(a: int, b: int) -> int:
 
 
 def _bert_continued_estimate(num_new_samples: int) -> dict:
-    """BERT build_continued() — trains on the GEN DATA ONLY, 2 epochs (fast)."""
+    """BERT build_continued() - trains on the GEN DATA ONLY, 2 epochs (fast)."""
     train_n = max(1, int(num_new_samples * 0.95))       # ~5% val split
     steps = _ceil_div(train_n, BERT_BATCH) * BERT_CONTINUED_EPOCHS
     seconds = steps * BERT_SEC_PER_STEP + BERT_OVERHEAD_SEC
@@ -512,7 +512,7 @@ def check_labels(req: CheckRequest):
             if top["match_type"] == "exact":
                 recommendation = (
                     f"Label '{item.name}' khớp chính xác với '{top['label']}' đã có trong hệ thống. "
-                    f"Không cần thêm mới — dùng '{top['label']}' thay thế."
+                    f"Không cần thêm mới - dùng '{top['label']}' thay thế."
                 )
                 needs_new = False
             elif top["combined_score"] >= 0.75:
@@ -758,7 +758,7 @@ def _run_generation(job_id: str, req: GenerateRequest) -> None:
             _jobs[job_id]["phases"]["gen_data"]["status"] = "error"
             _jobs[job_id]["phases"]["bert_training"]["status"] = "skipped"
             _jobs[job_id]["phases"]["qwen_training"]["status"] = "skipped"
-        logger.error("[%s] All gen failed — skipping training.", job_id)
+        logger.error("[%s] All gen failed - skipping training.", job_id)
         return
 
     with _jobs_lock:
@@ -786,7 +786,7 @@ def _run_generation(job_id: str, req: GenerateRequest) -> None:
 
     bert_ok = _run_bert_training(job_id, output_files, best_run_dir, new_run_dir)
 
-    # ---- Phase 3: Qwen — copy from best run or retrain ----
+    # ---- Phase 3: Qwen - copy from best run or retrain ----
     if _SKIP_QWEN_TRAIN:
         src_adapter = os.path.join(best_run_dir, "qwen_adapter")
         dst_adapter = os.path.join(new_run_dir, "qwen_adapter")
@@ -810,7 +810,7 @@ def _run_generation(job_id: str, req: GenerateRequest) -> None:
                 qwen_ok = False
         else:
             logger.warning(
-                "[%s] --skip-qwen-train: no Qwen adapter found at %s — new run has no Qwen model.",
+                "[%s] --skip-qwen-train: no Qwen adapter found at %s - new run has no Qwen model.",
                 job_id, src_adapter,
             )
             with _jobs_lock:
@@ -852,7 +852,7 @@ if __name__ == "__main__":
         "--best-run-id",
         default="open_cross_rich_v3",
         help=(
-            "Run ID of the current best model — MUST contain both a trained BERT "
+            "Run ID of the current best model - MUST contain both a trained BERT "
             "classifier (bert_label_classifier/) and a Qwen adapter (qwen_adapter/best/). "
             "BERT continued training loads from this run; new models are saved to "
             "'<best-run-id>_add_<job>'. (default: open_cross_rich_v3)"
@@ -898,7 +898,7 @@ if __name__ == "__main__":
         "--skip-qwen-train",
         action="store_true",
         help=(
-            "Skip Qwen retraining after gen data — only update BERT classifier. "
+            "Skip Qwen retraining after gen data - only update BERT classifier. "
             "The existing Qwen adapter is reused as-is; it will handle new labels "
             "zero-shot via label descriptions in the prompt. "
             "Saves ~2-4h of training. Recommended when new labels are semantically "
@@ -926,7 +926,7 @@ if __name__ == "__main__":
         _fh = logging.FileHandler(_log_path, encoding="utf-8")
         _fh.setLevel(logging.INFO)
         _fh.setFormatter(logging.Formatter(
-            "%(asctime)s [%(levelname)s] %(name)s — %(message)s",
+            "%(asctime)s [%(levelname)s] %(name)s - %(message)s",
             datefmt="%H:%M:%S",
         ))
         logging.getLogger().addHandler(_fh)
@@ -937,7 +937,7 @@ if __name__ == "__main__":
     os.environ["no_proxy"] = os.environ.get("no_proxy", "127.0.0.1,localhost,0.0.0.0")
 
     # Set training config globals. This block runs at module scope, so plain
-    # assignment already rebinds the module-level names — no `global` needed (and
+    # assignment already rebinds the module-level names - no `global` needed (and
     # a `global` here is a SyntaxError because the names are annotated above).
     _BEST_RUN_ID = args.best_run_id
 
@@ -963,7 +963,7 @@ if __name__ == "__main__":
     _MODEL_LABEL_REGISTRY = _load_label_registry(_train_for_registry)
     if not _MODEL_LABEL_REGISTRY:
         logger.error(
-            "Label registry is empty — pass --original-train-file pointing to your training JSONL "
+            "Label registry is empty - pass --original-train-file pointing to your training JSONL "
             "so similarity checks compare against the real label set."
         )
 

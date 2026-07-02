@@ -3,7 +3,7 @@ bert_label_classifier.py - Supervised multi-label classifier for label retrieval
 
 Trains a multilingual encoder (default: XLM-RoBERTa-base, 100 languages) to predict
 which entity-type labels are present in a given text. At inference time, returns
-text-specific top-K labels to feed into the Qwen NER prompt — replacing the static
+text-specific top-K labels to feed into the Qwen NER prompt - replacing the static
 frequency-based selection.
 
 Architecture
@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 _BERT_MODEL_DIR = "bert_label_classifier"
 _LABEL_NAMES_FILE = "bert_label_names.json"
 
-# Default pretrained model — multilingual, 278M params, 100 languages, max 512 tokens
+# Default pretrained model - multilingual, 278M params, 100 languages, max 512 tokens
 _DEFAULT_BERT_MODEL = "FacebookAI/xlm-roberta-base"
 
 # Training hyperparameters
@@ -93,7 +93,7 @@ def _backup_existing_classifier(target_dir: str) -> Optional[str]:
         backed_up.append(os.path.basename(dst))
 
     logger.info(
-        "In-place update — backed up existing classifier before overwrite: %s",
+        "In-place update - backed up existing classifier before overwrite: %s",
         ", ".join(backed_up),
     )
     return stamp
@@ -115,7 +115,7 @@ class BertLabelClassifier:
         self._device = device
 
     # ------------------------------------------------------------------
-    # Construction — training
+    # Construction - training
     # ------------------------------------------------------------------
 
     @classmethod
@@ -249,7 +249,7 @@ class BertLabelClassifier:
                 step += 1
                 if step % _LOG_STEPS == 0:
                     avg = running_loss / step
-                    logger.info("  Epoch %d step %d/%d — train loss: %.4f",
+                    logger.info("  Epoch %d step %d/%d - train loss: %.4f",
                                 epoch, step, len(train_loader), avg)
 
             avg_train_loss = running_loss / len(train_loader)
@@ -266,7 +266,7 @@ class BertLabelClassifier:
                     val_loss += loss_fn(logits, targets).item()
             avg_val_loss = val_loss / len(val_loader)
 
-            logger.info("Epoch %d — train loss: %.4f, val loss: %.4f",
+            logger.info("Epoch %d - train loss: %.4f, val loss: %.4f",
                         epoch, avg_train_loss, avg_val_loss)
 
             # Early stopping
@@ -311,7 +311,7 @@ class BertLabelClassifier:
         return cls(model, tokenizer, label_names, "cpu")
 
     # ------------------------------------------------------------------
-    # Continued training — expand existing classifier with new labels
+    # Continued training - expand existing classifier with new labels
     # ------------------------------------------------------------------
 
     @classmethod
@@ -400,7 +400,7 @@ class BertLabelClassifier:
             )
         else:
             classifier_head = old_head
-            logger.info("No new labels — fine-tuning existing head only.")
+            logger.info("No new labels - fine-tuning existing head only.")
 
         # Clean up old head reference before moving to device
         del old_head
@@ -441,7 +441,7 @@ class BertLabelClassifier:
         import random
         rng = random.Random(42)
         rng.shuffle(examples)
-        # Cap val at (len-1) so training always has ≥1 sample — gen data can be small.
+        # Cap val at (len-1) so training always has ≥1 sample - gen data can be small.
         val_n = min(max(1, int(len(examples) * _VAL_RATIO)), len(examples) - 1)
         val_examples  = examples[:val_n]
         train_examples = examples[val_n:]
@@ -479,7 +479,7 @@ class BertLabelClassifier:
                 scheduler.step()
                 running_loss += loss.item()
                 if step % _LOG_STEPS == 0:
-                    logger.info("  Epoch %d step %d/%d — loss: %.4f",
+                    logger.info("  Epoch %d step %d/%d - loss: %.4f",
                                 epoch, step, len(train_loader), running_loss / step)
 
             model.eval()
@@ -489,7 +489,7 @@ class BertLabelClassifier:
                     logits = model(batch["input_ids"].to(device), batch["attention_mask"].to(device))
                     val_loss += loss_fn(logits, batch["labels"].to(device)).item()
             avg_val = val_loss / len(val_loader)
-            logger.info("Epoch %d — train: %.4f, val: %.4f", epoch, running_loss / len(train_loader), avg_val)
+            logger.info("Epoch %d - train: %.4f, val: %.4f", epoch, running_loss / len(train_loader), avg_val)
 
             if avg_val < best_val_loss - 1e-4:
                 best_val_loss = avg_val
@@ -514,7 +514,7 @@ class BertLabelClassifier:
             json.dump({"label_names": merged_label_names}, f, ensure_ascii=False)
 
         logger.info(
-            "BertLabelClassifier (continued) saved to %s — %d labels total (%d new)",
+            "BertLabelClassifier (continued) saved to %s - %d labels total (%d new)",
             out_bert_dir, num_labels_new, len(new_labels),
         )
 
@@ -597,7 +597,7 @@ class BertLabelClassifier:
     def load_cpu(cls, save_dir: str) -> "BertLabelClassifier":
         """Load classifier on CPU only (use when GPU is needed by Qwen).
 
-        XLM-R inference on CPU is ~200ms per batch of 64 — acceptable for
+        XLM-R inference on CPU is ~200ms per batch of 64 - acceptable for
         label retrieval since it runs once per eval batch before Qwen generation.
         """
         import torch
@@ -655,14 +655,14 @@ class BertLabelClassifier:
         )
 
     # ------------------------------------------------------------------
-    # Retrieval — same interface as LabelVectorStore / FrequencyLabelSelector
+    # Retrieval - same interface as LabelVectorStore / FrequencyLabelSelector
     # ------------------------------------------------------------------
 
     def retrieve_batch(
         self,
         texts: List[str],
         top_k: int = 15,
-        embedder=None,  # ignored — kept for API compatibility
+        embedder=None,  # ignored - kept for API compatibility
     ) -> List[List[str]]:
         """Return per-text top-K labels predicted by the classifier.
 
@@ -670,7 +670,7 @@ class BertLabelClassifier:
         ----------
         texts    : list of input texts
         top_k    : number of labels to return per text
-        embedder : unused — kept for API compatibility
+        embedder : unused - kept for API compatibility
 
         Returns
         -------
@@ -834,7 +834,7 @@ def _load_train_data(train_path: str):
     if skipped:
         logger.warning("Skipped %d malformed lines in %s", skipped, train_path)
 
-    # Sort labels by frequency (most common first — consistent with FrequencyLabelSelector)
+    # Sort labels by frequency (most common first - consistent with FrequencyLabelSelector)
     label_names = [l for l, _ in counter.most_common()]
     logger.info("Loaded %d examples, %d unique labels (skipped %d lines)",
                 len(examples), len(label_names), skipped)

@@ -20,7 +20,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DATA_DIR = os.path.join(PROJECT_ROOT, "data")
 OUTPUT_DIR = os.path.join(PROJECT_ROOT, "output")
 
-# Input data — organised under data/test/ and data/train/
+# Input data - organised under data/test/ and data/train/
 TEST_COMPANY_PATH = os.path.join(DATA_DIR, "test", "test_company.jsonl")
 TRAIN_COMPANY_PATH = os.path.join(DATA_DIR, "train", "train_company.jsonl")
 TRAIN_SYNTHETIC_PATHS: List[str] = []
@@ -410,7 +410,7 @@ class PipelineConfig:
     """
 
     qwen_train_num_candidate_labels: int = 0
-    """Mod 1 — number of candidate labels placed in each TRAIN prompt
+    """Mod 1 - number of candidate labels placed in each TRAIN prompt
     (= oracle positives + hard negatives), chosen to MATCH the top-K the
     retriever returns at inference time so the two prompt distributions align.
 
@@ -433,7 +433,7 @@ class PipelineConfig:
     """
 
     qwen_use_label_descriptions: bool = True
-    """Mod 2 — inject label descriptions into the Qwen prompt (train AND
+    """Mod 2 - inject label descriptions into the Qwen prompt (train AND
     inference, byte-for-byte identical via src/qwen_prompt.build_user_message).
 
     True (default): user message lists ``- LABEL: <description>`` per line.
@@ -447,14 +447,14 @@ class PipelineConfig:
     """
 
     qwen_constrained_decoding: bool = False
-    """Mod 3 — constrain generation so output is always a valid JSON array and
+    """Mod 3 - constrain generation so output is always a valid JSON array and
     every ``label`` is one of the example's candidate labels (enum). Default
     False (opt-in / ablate).
 
     - vLLM serving path (ner_gateway): sent as ``guided_json`` per request.
     - HF eval path (qwen_ner): per-example logits processor via lm-format-enforcer
       (falls back to unconstrained with a warning if the lib is absent; runs
-      effectively batch=1 when on, so it is slower — use for ablation).
+      effectively batch=1 when on, so it is slower - use for ablation).
     Only the JSON structure + label enum are constrained; the text span is free.
     CLI: --qwen-constrained-decoding
     """

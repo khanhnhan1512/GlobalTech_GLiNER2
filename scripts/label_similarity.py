@@ -1,8 +1,8 @@
 """
-label_similarity.py — Check if a new label is similar to existing labels.
+label_similarity.py - Check if a new label is similar to existing labels.
 
 Fuzzy scoring: name SequenceMatcher + keyword overlap + description Jaccard.
-A registry {LABEL_NAME: description} must always be provided — typically built
+A registry {LABEL_NAME: description} must always be provided - typically built
 from the training data via label_api._load_label_registry().
 """
 
@@ -58,13 +58,13 @@ def find_similar_labels(
     registry : {LABEL_NAME: description} built from the training data.
 
     Result dict per match:
-        label          — matched label string
-        match_type     — "exact" | "fuzzy"
-        name_sim       — SequenceMatcher score on label name
-        keyword_score  — fraction of name tokens found in label name/desc
-        desc_sim       — Jaccard on description words
-        combined_score — weighted combination used for ranking
-        canonical_desc — description of the matched label
+        label          - matched label string
+        match_type     - "exact" | "fuzzy"
+        name_sim       - SequenceMatcher score on label name
+        keyword_score  - fraction of name tokens found in label name/desc
+        desc_sim       - Jaccard on description words
+        combined_score - weighted combination used for ranking
+        canonical_desc - description of the matched label
 
     Returns empty list if no similar label found (the new label should be added).
     """

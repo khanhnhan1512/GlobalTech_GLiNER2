@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# smoke_test.sh — End-to-end smoke test for the BERT→Qwen NER pipeline.
+# smoke_test.sh - End-to-end smoke test for the BERT→Qwen NER pipeline.
 #
 # Runs the full pipeline (Phase 2 + BERT + Qwen train + Qwen eval) on a small
 # slice of the rich_desc data to verify nothing is broken after code changes.
@@ -21,7 +21,7 @@ SRC="${PROJECT_ROOT}/src"
 TRAIN_FILE="${PROJECT_ROOT}/data/train/train_final_85_rich_desc.jsonl"
 TEST_FILE="${PROJECT_ROOT}/data/test/test_final_15_rich_desc.jsonl"
 
-# Default sample sizes — override via env vars
+# Default sample sizes - override via env vars
 TRAIN_N="${TRAIN_N:-500}"
 TEST_N="${TEST_N:-100}"
 EPOCHS="${EPOCHS:-1}"
@@ -37,7 +37,7 @@ RUN_ID="smoke_${STRATEGY}_${STAMP}"
 
 echo ""
 echo "════════════════════════════════════════════════════════"
-echo " SMOKE TEST  —  BERT→Qwen NER pipeline"
+echo " SMOKE TEST  -  BERT→Qwen NER pipeline"
 echo "════════════════════════════════════════════════════════"
 echo " Strategy   : ${STRATEGY}"
 echo " Train file : ${TRAIN_FILE}"
@@ -91,7 +91,7 @@ for block in r.get('results', []):
         break
 " 2>/dev/null || true
 else
-    echo "[WARN] Results JSON not found — pipeline may have failed." >&2
+    echo "[WARN] Results JSON not found - pipeline may have failed." >&2
 fi
 
 [[ -f "${RESULT_CSV}" ]] && echo "✓ Results CSV  : ${RESULT_CSV}"

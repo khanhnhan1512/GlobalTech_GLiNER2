@@ -288,9 +288,9 @@ def _section_training_config(cfg_dict: Dict[str, Any]) -> str:
     mode_note = ""
     finetune_mode = cfg_dict.get("finetune_mode", "")
     if "Full" in finetune_mode:
-        mode_note = "\n> **Chú ý:** Chế độ Full Fine-tune — toàn bộ tham số mô hình được huấn luyện. Kết quả lưu tại `finetuned_model/`.\n"
+        mode_note = "\n> **Chú ý:** Chế độ Full Fine-tune - toàn bộ tham số mô hình được huấn luyện. Kết quả lưu tại `finetuned_model/`.\n"
     elif "LoRA" in finetune_mode:
-        mode_note = "\n> **Chú ý:** Chế độ LoRA — chỉ các adapter được huấn luyện. Kết quả lưu tại `lora_adapter/best/`.\n"
+        mode_note = "\n> **Chú ý:** Chế độ LoRA - chỉ các adapter được huấn luyện. Kết quả lưu tại `lora_adapter/best/`.\n"
 
     return f"""## 6. Cấu hình Huấn luyện
 {mode_note}
@@ -358,7 +358,7 @@ def _section_recommendations(
 
     data_rec = ""
     if num_merged < 200:
-        data_rec = f"- **Tăng dữ liệu huấn luyện:** Tập hiện tại chỉ có {num_merged} mẫu — nên đặt mục tiêu ≥ 500 mẫu cho fine-tuning ổn định."
+        data_rec = f"- **Tăng dữ liệu huấn luyện:** Tập hiện tại chỉ có {num_merged} mẫu - nên đặt mục tiêu ≥ 500 mẫu cho fine-tuning ổn định."
 
     return f"""## 8. Kiến nghị
 
@@ -433,15 +433,15 @@ def generate_csv_report(
 
     The CSV contains three sections separated by blank rows:
 
-    Section 1 — Overall Summary (1 data row)
+    Section 1 - Overall Summary (1 data row)
         run_id, model_name, best_threshold, micro_precision, micro_recall,
         micro_f1, macro_f1, total_tp, total_fp, total_fn, num_examples
 
-    Section 2 — Top-N labels by F1 (top_n data rows)
+    Section 2 - Top-N labels by F1 (top_n data rows)
         rank, group, entity_type, precision, recall, f1, tp, fp, fn,
         train_freq, train_pct
 
-    Section 3 — Bottom-N labels by F1 (top_n data rows, same columns)
+    Section 3 - Bottom-N labels by F1 (top_n data rows, same columns)
 
     Parameters
     ----------
@@ -449,7 +449,7 @@ def generate_csv_report(
                   phase_qwen_results.json)
     output_path : where to write the CSV file
     train_path  : optional path to the merged .jsonl training file used for
-                  this run — enables train_freq and train_pct columns
+                  this run - enables train_freq and train_pct columns
     top_n       : number of top / bottom labels to include (default 5)
 
     Returns
@@ -772,7 +772,7 @@ def generate_report(
         unknown_labels = {}
         mapping_counts = {}
 
-    # Training config dict for display — LoRA params only shown when LoRA is used
+    # Training config dict for display - LoRA params only shown when LoRA is used
     training_cfg_display = {
         "finetune_mode": "LoRA (adapter-only)" if cfg.use_lora else "Full (all parameters)",
     }

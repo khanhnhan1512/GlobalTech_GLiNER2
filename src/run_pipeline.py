@@ -41,11 +41,11 @@ if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
 
 # ---------------------------------------------------------------------------
-# Logging — console + file (main.log at project root)
+# Logging - console + file (main.log at project root)
 # ---------------------------------------------------------------------------
 
 _LOG_FILE = os.path.join(_PROJECT_ROOT, "main.log")
-_LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s — %(message)s"
+_LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s - %(message)s"
 _LOG_DATEFMT = "%H:%M:%S"
 
 _root_logger = logging.getLogger()
@@ -96,14 +96,14 @@ class _Timer:
 # ---------------------------------------------------------------------------
 
 def run_phase1(cfg: PipelineConfig):
-    """Phase 1 — Load train data and split into train/val."""
+    """Phase 1 - Load train data and split into train/val."""
     with _Timer("Phase 1: Train/Val Split"):
         train_split_path, val_split_path = load_and_split(cfg)
     return train_split_path, val_split_path
 
 
 def run_build_label_store(cfg: PipelineConfig) -> Optional[object]:
-    """Phase 2 — Build (or load cached) label selector.
+    """Phase 2 - Build (or load cached) label selector.
 
     strategy='bert'      : XLM-RoBERTa multi-label classifier (best, ~85-90% recall@15)
     strategy='frequency' : static top-K most frequent training labels (~80% recall@100)
@@ -113,7 +113,7 @@ def run_build_label_store(cfg: PipelineConfig) -> Optional[object]:
 
     if cfg.label_strategy == "frequency":
         if FrequencyLabelSelector.exists(cfg.run_dir):
-            logger.info("Frequency label selector already exists — skipping build.")
+            logger.info("Frequency label selector already exists - skipping build.")
             return FrequencyLabelSelector.load(cfg.run_dir)
 
         train_src = (
@@ -122,7 +122,7 @@ def run_build_label_store(cfg: PipelineConfig) -> Optional[object]:
             else cfg.train_company_path
         )
         if not os.path.exists(train_src):
-            logger.warning("label_strategy='frequency': training file not found: %s — closed-label mode.", train_src)
+            logger.warning("label_strategy='frequency': training file not found: %s - closed-label mode.", train_src)
             return None
 
         with _Timer("Building FrequencyLabelSelector"):
@@ -152,7 +152,7 @@ def run_build_label_store(cfg: PipelineConfig) -> Optional[object]:
             return classifier
 
         if BertLabelClassifier.exists(cfg.run_dir):
-            logger.info("BERT label classifier already exists — skipping training.")
+            logger.info("BERT label classifier already exists - skipping training.")
             return BertLabelClassifier.load(cfg.run_dir)
 
         train_src = (
@@ -161,7 +161,7 @@ def run_build_label_store(cfg: PipelineConfig) -> Optional[object]:
             else cfg.train_company_path
         )
         if not os.path.exists(train_src):
-            logger.warning("label_strategy='bert': training file not found: %s — closed-label mode.", train_src)
+            logger.warning("label_strategy='bert': training file not found: %s - closed-label mode.", train_src)
             return None
 
         with _Timer("Training BertLabelClassifier"):
@@ -175,7 +175,7 @@ def run_build_label_store(cfg: PipelineConfig) -> Optional[object]:
         return None
 
     if LabelVectorStore.exists(cfg.run_dir):
-        logger.info("Label store already exists — skipping build.")
+        logger.info("Label store already exists - skipping build.")
         return LabelVectorStore.load(cfg.run_dir)
 
     with _Timer("Building LabelVectorStore"):
@@ -185,7 +185,7 @@ def run_build_label_store(cfg: PipelineConfig) -> Optional[object]:
 
 
 def run_phase_qwen_train(cfg: PipelineConfig, train_path: str, val_path: str) -> str:
-    """Phase 3 — Fine-tune Qwen2.5 with QLoRA for NER."""
+    """Phase 3 - Fine-tune Qwen2.5 with QLoRA for NER."""
     with _Timer("Qwen Train: QLoRA Fine-tuning"):
         from qwen_train import finetune_qwen
         import random as _random
@@ -223,7 +223,7 @@ def run_phase_qwen_train(cfg: PipelineConfig, train_path: str, val_path: str) ->
 
 
 def run_phase_qwen_eval(cfg: PipelineConfig) -> dict:
-    """Phase 4 — Evaluate fine-tuned Qwen NER on test set."""
+    """Phase 4 - Evaluate fine-tuned Qwen NER on test set."""
     with _Timer("Qwen Eval"):
         backend = load_qwen_backend(cfg)
 
@@ -460,27 +460,27 @@ def main() -> None:
         )
 
         if _inplace_continue:
-            logger.info("In-place BERT update — skipping Phase 1.")
+            logger.info("In-place BERT update - skipping Phase 1.")
         elif os.path.exists(train_split_path) and os.path.exists(val_split_path):
-            logger.info("Phase 1 already done — skipping data split.")
+            logger.info("Phase 1 already done - skipping data split.")
         else:
             train_split_path, val_split_path = run_phase1(cfg)
 
         run_build_label_store(cfg)
 
         if os.path.exists(os.path.join(cfg.qwen_adapter_dir, "best")):
-            logger.info("Qwen adapter exists — skipping fine-tuning.")
+            logger.info("Qwen adapter exists - skipping fine-tuning.")
         else:
             run_phase_qwen_train(cfg, train_split_path, val_split_path)
 
         _bert_updated = bool(getattr(cfg, "bert_continue_from", None))
         if os.path.exists(cfg.phase_qwen_results_path) and not _bert_updated:
-            logger.info("Qwen results exist — skipping eval.")
+            logger.info("Qwen results exist - skipping eval.")
         else:
             if _bert_updated and os.path.exists(cfg.phase_qwen_results_path):
                 _bak = "%s.bak.%s" % (cfg.phase_qwen_results_path, time.strftime("%Y%m%d_%H%M%S"))
                 shutil.copy2(cfg.phase_qwen_results_path, _bak)
-                logger.info("BERT updated — re-running eval. Old results backed up.")
+                logger.info("BERT updated - re-running eval. Old results backed up.")
             run_phase_qwen_eval(cfg)
 
         total = time.perf_counter() - pipeline_start

@@ -1,5 +1,5 @@
 """
-qwen_prompt.py — SINGLE source of truth for the Qwen NER prompt.
+qwen_prompt.py - SINGLE source of truth for the Qwen NER prompt.
 
 Why this module exists
 ----------------------
@@ -29,7 +29,7 @@ import os
 from typing import Dict, List, Optional
 
 # ---------------------------------------------------------------------------
-# The system prompt — IDENTICAL across train / eval / serving.
+# The system prompt - IDENTICAL across train / eval / serving.
 # Changing a single word here moves the SFT'd model off-distribution.
 # ---------------------------------------------------------------------------
 SYSTEM_PROMPT = (
@@ -48,7 +48,7 @@ PROMPT_CONFIG_FILE = "qwen_prompt_config.json"
 
 
 # ---------------------------------------------------------------------------
-# The user message — the ONE function every site must call.
+# The user message - the ONE function every site must call.
 # ---------------------------------------------------------------------------
 def build_user_message(
     text: str,
@@ -58,10 +58,10 @@ def build_user_message(
 ) -> str:
     """Build the NER user message. Two byte-for-byte-stable formats.
 
-    use_descriptions=False (names-only — the original format):
+    use_descriptions=False (names-only - the original format):
         ``Entity types: A, B, C\\n\\nText: <text>``
 
-    use_descriptions=True (Mod 2 — one definition per line):
+    use_descriptions=True (Mod 2 - one definition per line):
         ``Entity types:\\n- A: <desc A>\\n- B: <desc B>\\n\\nText: <text>``
 
     When a label has no description, it falls back to just the label name

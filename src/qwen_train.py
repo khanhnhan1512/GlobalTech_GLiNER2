@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Prompt helpers — formats live in src/qwen_prompt.py (single source of truth,
+# Prompt helpers - formats live in src/qwen_prompt.py (single source of truth,
 # shared with qwen_ner.py + scripts/ner_gateway.py + scripts/ner_proxy.py).
 # ---------------------------------------------------------------------------
 from qwen_prompt import SYSTEM_PROMPT as _SYSTEM_PROMPT, build_user_message
@@ -113,7 +113,7 @@ def _load_label_retriever(cfg: "PipelineConfig") -> Any:
     """Load the per-text label retriever used at inference, for hard-negative mining.
 
     Returns a retriever exposing ``.retrieve_batch(texts, top_k)`` and
-    ``.all_labels`` — or None when no per-text retriever applies.
+    ``.all_labels`` - or None when no per-text retriever applies.
 
     - label_strategy='bert'  -> BertLabelClassifier on CPU (the production retriever
       for open_1k_v1). CPU keeps the GPU free for the Qwen model loaded next.
@@ -162,17 +162,17 @@ def _build_candidate_labels(
 ) -> List[str]:
     """Build one example's candidate-label list so it matches the INFERENCE distribution.
 
-    Mod 1 — closes the train/inference label-distribution gap. At inference each
+    Mod 1 - closes the train/inference label-distribution gap. At inference each
     text gets ``top_k`` labels from the retriever (BERT). Training must mirror that:
 
-      1. **Oracle positives** — every gold label of the example is always included,
+      1. **Oracle positives** - every gold label of the example is always included,
          even if the retriever would have missed it. This guarantees the target
          JSON is always derivable from the prompt (a coherent SFT target).
-      2. **Hard negatives** — fill the rest from ``retrieved`` (the SAME retriever
+      2. **Hard negatives** - fill the rest from ``retrieved`` (the SAME retriever
          used at inference), skipping any that are already positives. These are the
-         near-miss labels the model must learn to *reject* — far harder, and far
+         near-miss labels the model must learn to *reject* - far harder, and far
          closer to inference, than the old random distractors.
-      3. **Random padding** — only if the retriever returned too few labels, top up
+      3. **Random padding** - only if the retriever returned too few labels, top up
          from ``neg_pool`` so every prompt reaches the target size.
       4. **Shuffle** (seeded) so the model can't learn a label's position.
 
@@ -228,7 +228,7 @@ def _load_jsonl_as_chat_dataset(
 ) -> "datasets.Dataset":
     """Load a NER JSONL file and convert to a HuggingFace Dataset of chat strings.
 
-    Mod 1 — the entity types listed in each training prompt are built by
+    Mod 1 - the entity types listed in each training prompt are built by
     ``_build_candidate_labels``: all positive labels (oracle) + hard negatives
     mined from ``retriever`` (the SAME retriever used at inference), padded with
     random negatives only if needed, then shuffled. This makes the train prompt
@@ -237,11 +237,11 @@ def _load_jsonl_as_chat_dataset(
 
     When ``retriever`` is None the hard-negative source is unavailable and the
     function falls back to purely random distractors (a warning is logged by the
-    caller) — kept so the pipeline still runs without a retriever.
+    caller) - kept so the pipeline still runs without a retriever.
     """
     import datasets as hf_datasets
 
-    # Global negative pool — prefer the retriever's full label universe (matches
+    # Global negative pool - prefer the retriever's full label universe (matches
     # the inference label space); fall back to labels scanned from this file.
     neg_pool: List[str] = []
     if retriever is not None and getattr(retriever, "all_labels", None):
@@ -251,7 +251,7 @@ def _load_jsonl_as_chat_dataset(
     if not neg_pool:
         neg_pool = list(entity_types)
 
-    # Pass 1 — read all records so retrieval can be done in one batched call.
+    # Pass 1 - read all records so retrieval can be done in one batched call.
     raw_records: List[tuple] = []
     with open(path, encoding="utf-8") as f:
         for line in f:
@@ -284,7 +284,7 @@ def _load_jsonl_as_chat_dataset(
 
     # Response template the completion-only collator searches for. If it gets
     # truncated away (target cut by max_seq_length), that example yields NO loss
-    # signal — track it so silent training corruption becomes loud (see Mod 2).
+    # signal - track it so silent training corruption becomes loud (see Mod 2).
     _resp_ids = tokenizer.encode("<|im_start|>assistant\n", add_special_tokens=False)
 
     def _target_survives(ids: List[int]) -> bool:
@@ -345,7 +345,7 @@ def _load_jsonl_as_chat_dataset(
 
     avg = cand_count_sum / len(records) if records else 0.0
     logger.info(
-        "Loaded %d %s examples from %s — avg %.1f candidate labels/example (target=%d)",
+        "Loaded %d %s examples from %s - avg %.1f candidate labels/example (target=%d)",
         len(records), split_name, path, avg, n_candidates,
     )
     if truncated_targets:
@@ -354,7 +354,7 @@ def _load_jsonl_as_chat_dataset(
         emit = logger.error if pct >= 10 else logger.warning
         emit(
             "TARGET-TRUNCATION [%s]: DROPPED %d/%d examples (%.1f%%) whose assistant "
-            "target was cut at max_seq_length=%d — keeping them would NaN-corrupt the "
+            "target was cut at max_seq_length=%d - keeping them would NaN-corrupt the "
             "adapter. If this %% is high, raise --qwen-seq-len (1280/1536) to keep more data.",
             split_name, truncated_targets, total, pct, max_seq_length,
         )
@@ -381,7 +381,7 @@ def _make_grad_guarded_trainer(base_cls, max_consecutive_skips: int = 30):
 
     The guard runs at ``optimizer.step`` time, i.e. AFTER gradient-norm clipping
     (so a pure +/-Inf grad has already been clipped to 0 and is harmless; only true
-    NaNs — which clipping turns into NaN, not 0 — need skipping here).
+    NaNs - which clipping turns into NaN, not 0 - need skipping here).
     """
     import torch as _torch
     import types as _types
@@ -400,7 +400,7 @@ def _make_grad_guarded_trainer(base_cls, max_consecutive_skips: int = 30):
             # types.MethodType makes this a proper bound method.  PyTorch 2.6+
             # patch_track_step_called requires step.__func__ to exist (it wraps
             # bound methods); plain closures lack __func__ and crash on scheduler
-            # creation.  _self is unused — inner from the closure is authoritative.
+            # creation.  _self is unused - inner from the closure is authoritative.
             def _guarded_step(_self, *args, **kwargs):
                 bad = False
                 for group in inner.param_groups:
@@ -422,7 +422,7 @@ def _make_grad_guarded_trainer(base_cls, max_consecutive_skips: int = 30):
                     inner.zero_grad(set_to_none=True)
                     if trainer._gg_consec_skips >= max_consecutive_skips:
                         logger.error(
-                            "%d consecutive non-finite gradient steps — training has "
+                            "%d consecutive non-finite gradient steps - training has "
                             "PERMANENTLY diverged. Stopping gracefully so the last "
                             "good adapter can be saved. Investigate the env "
                             "(bitsandbytes/torch version, GPU, QWEN_ATTN_IMPL).",
@@ -518,7 +518,7 @@ def finetune_qwen(
         ) from exc
 
     if not entity_types:
-        raise ValueError("entity_types must be provided — derive them via extract_labels_from_data(train_path)")
+        raise ValueError("entity_types must be provided - derive them via extract_labels_from_data(train_path)")
 
     logger.info("=" * 60)
     logger.info("Qwen QLoRA Fine-tuning")
@@ -554,13 +554,13 @@ def finetune_qwen(
     # ------------------------------------------------------------------
     # 2. Datasets
     # ------------------------------------------------------------------
-    # Mod 1 — load the SAME retriever used at inference so training prompts get
+    # Mod 1 - load the SAME retriever used at inference so training prompts get
     # hard negatives matching the inference label distribution. Loaded once (CPU,
     # so it never fights the Qwen model for GPU) and shared across train + val.
     # The GPU is still free here: the Qwen model is loaded only in section 3.
     n_candidates = cfg.qwen_train_num_candidate_labels or cfg.label_store_top_k
 
-    # Mod 2 — label descriptions. Load the label→description map from the labels
+    # Mod 2 - label descriptions. Load the label→description map from the labels
     # CSV and persist the prompt contract (map + on/off flag) to run_dir so EVERY
     # inference path (qwen_ner, gateway) reproduces the exact trained format.
     from qwen_prompt import load_label_descriptions_csv, save_prompt_artifacts
@@ -570,7 +570,7 @@ def finetune_qwen(
         if cfg.labels_csv_path and os.path.exists(cfg.labels_csv_path):
             descriptions = load_label_descriptions_csv(cfg.labels_csv_path)
             logger.info(
-                "Mod2: label descriptions ON — %d descriptions from %s",
+                "Mod2: label descriptions ON - %d descriptions from %s",
                 len(descriptions), os.path.basename(cfg.labels_csv_path),
             )
         else:
@@ -580,7 +580,7 @@ def finetune_qwen(
             if _fallback:
                 descriptions = _fallback
                 logger.info(
-                    "Mod2: label descriptions ON — %d descriptions extracted from training JSONL "
+                    "Mod2: label descriptions ON - %d descriptions extracted from training JSONL "
                     "(no --labels-csv provided).",
                     len(descriptions),
                 )
@@ -588,7 +588,7 @@ def finetune_qwen(
                 use_descriptions = False
                 logger.warning(
                     "Mod2: qwen_use_label_descriptions=True but labels_csv_path is unset/"
-                    "missing (%s) and no entity_descriptions found in training JSONL — "
+                    "missing (%s) and no entity_descriptions found in training JSONL - "
                     "falling back to NAMES-ONLY.",
                     cfg.labels_csv_path or "<empty>",
                 )
@@ -604,7 +604,7 @@ def finetune_qwen(
     _SAFE_DESC_SEQ = 1024
     if use_descriptions and cfg.qwen_max_seq_length < _SAFE_DESC_SEQ:
         logger.warning(
-            "Mod2: qwen_max_seq_length=%d is TOO SHORT for descriptioned prompts — "
+            "Mod2: qwen_max_seq_length=%d is TOO SHORT for descriptioned prompts - "
             "it would truncate the assistant target and CORRUPT training (NaN loss -> "
             "garbage output). AUTO-RAISING to %d. If VRAM is tight, drop descriptions "
             "with --qwen-no-label-descriptions instead.",
@@ -615,12 +615,12 @@ def finetune_qwen(
     retriever = _load_label_retriever(cfg) if cfg.qwen_train_hard_negatives else None
     if not cfg.qwen_train_hard_negatives:
         logger.info(
-            "Mod1 ablation: hard negatives DISABLED — using random distractors at "
+            "Mod1 ablation: hard negatives DISABLED - using random distractors at "
             "%d candidate labels/prompt.", n_candidates,
         )
     if cfg.qwen_train_hard_negatives and retriever is None:
         logger.warning(
-            "Mod1: no per-text retriever available (label_strategy=%s) — TRAIN prompts "
+            "Mod1: no per-text retriever available (label_strategy=%s) - TRAIN prompts "
             "will use RANDOM distractors, so their distribution will NOT match BERT "
             "inference. To enable hard negatives, run BERT first (label_strategy='bert') "
             "so the classifier exists in run_dir: %s",
@@ -628,7 +628,7 @@ def finetune_qwen(
         )
     elif retriever is not None:
         logger.info(
-            "Mod1: hard-negative mining ON via %s — %d candidate labels/prompt "
+            "Mod1: hard-negative mining ON via %s - %d candidate labels/prompt "
             "(matches inference top-K).",
             type(retriever).__name__, n_candidates,
         )
@@ -667,7 +667,7 @@ def finetune_qwen(
     # Choose mixed-precision dtype based on GPU capability.
     # Ampere+ (sm_80+) supports BF16 natively (wider range, no overflow).
     # Older GPUs fall back to FP16 (requires AMP gradient scaler).
-    # CRITICAL: bnb_4bit_compute_dtype and training fp16/bf16 MUST match —
+    # CRITICAL: bnb_4bit_compute_dtype and training fp16/bf16 MUST match -
     # mismatching (e.g. float16 compute + no fp16 flag) causes NaN LoRA weights
     # via unscaled float16 gradient overflow, especially on long training runs.
     _use_bf16 = False
@@ -698,7 +698,7 @@ def finetune_qwen(
     # CRITICAL: pin a stable attention backend. If flash-attn is installed (common
     # on H100/L40 servers, absent on most dev boxes), transformers auto-selects
     # flash_attention_2, which produces NaN gradients from step 1 when combined
-    # with gradient checkpointing + bf16 + QLoRA on Hopper/Ada — the exact
+    # with gradient checkpointing + bf16 + QLoRA on Hopper/Ada - the exact
     # "works locally, NaN on server" failure. SDPA is fast and numerically stable;
     # fall back to eager if a given transformers/GPU combo lacks an SDPA kernel.
     _attn_impl = os.environ.get("QWEN_ATTN_IMPL", "sdpa")
@@ -712,7 +712,7 @@ def finetune_qwen(
         )
     except (ValueError, ImportError, RuntimeError) as _attn_exc:
         logger.warning(
-            "attn_implementation=%s unavailable (%s) — falling back to eager.",
+            "attn_implementation=%s unavailable (%s) - falling back to eager.",
             _attn_impl, _attn_exc,
         )
         _attn_impl = "eager"
@@ -727,10 +727,10 @@ def finetune_qwen(
     model.config.use_cache = False
     model.config.pretraining_tp = 1
 
-    # CRITICAL QLoRA stability step (was MISSING — root cause of the NaN divergence):
+    # CRITICAL QLoRA stability step (was MISSING - root cause of the NaN divergence):
     # prepare_model_for_kbit_training upcasts LayerNorms + the LM head to fp32 and
     # enables input-grads. Without it, 4-bit + bf16 training can diverge to NaN
-    # (grad_norm=nan from the first steps) — exactly what corrupted the adapter.
+    # (grad_norm=nan from the first steps) - exactly what corrupted the adapter.
     # It also wires gradient checkpointing, which cuts activation memory so longer
     # (seq 1536) descriptioned prompts fit.
     from peft import prepare_model_for_kbit_training
@@ -783,7 +783,7 @@ def finetune_qwen(
         report_to="none",
         gradient_checkpointing=True,
         dataloader_num_workers=0,
-        # Do NOT mask NaN/Inf losses behind the running-average in the logs — we
+        # Do NOT mask NaN/Inf losses behind the running-average in the logs - we
         # WANT to see a NaN loss immediately so the abort callback fires in the
         # first minute instead of after a full epoch on dead weights.
         logging_nan_inf_filter=False,
@@ -822,7 +822,7 @@ def finetune_qwen(
 
     # Log-only NaN surfacer. We set logging_nan_inf_filter=False above so the logged
     # loss is truthful (transformers otherwise hides a NaN loss behind the running
-    # average). We do NOT abort here — the grad-guard below handles non-finite
+    # average). We do NOT abort here - the grad-guard below handles non-finite
     # gradients gracefully by skipping the step, and decides when divergence is
     # permanent. This callback just makes the failure visible in the log.
     import math as _math
@@ -877,7 +877,7 @@ def finetune_qwen(
     if _skips:
         logger.warning(
             "Grad-guard skipped %d non-finite optimizer step(s) during training. "
-            "If this is a large fraction of steps the adapter is under-trained — "
+            "If this is a large fraction of steps the adapter is under-trained - "
             "investigate the env (bitsandbytes/torch version, GPU).", _skips,
         )
 
@@ -889,7 +889,7 @@ def finetune_qwen(
             _bad += 1
     if _bad:
         raise RuntimeError(
-            f"Training produced NaN/Inf in {_bad} trainable adapter tensors — the "
+            f"Training produced NaN/Inf in {_bad} trainable adapter tensors - the "
             "adapter is corrupted and would eval all-zero. Root cause is usually a "
             "truncated-target -> NaN-loss batch: ensure --qwen-seq-len covers the "
             "prompts AND that the SFT trainer's max_length matches it; consider "
@@ -914,7 +914,7 @@ if __name__ == "__main__":
 
     logging.basicConfig(
         level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s — %(message)s",
+        format="%(asctime)s [%(levelname)s] %(name)s - %(message)s",
         datefmt="%H:%M:%S",
     )
 

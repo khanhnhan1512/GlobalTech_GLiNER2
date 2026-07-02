@@ -1,4 +1,4 @@
-# Vietnamese NER Pipeline — BERT → Qwen
+# Vietnamese NER Pipeline - BERT → Qwen
 
 Pipeline nhận diện thực thể có tên (NER) cho văn bản đa ngôn ngữ (VI/ZH/EN).  
 Kiến trúc: **XLM-RoBERTa** chọn top-K nhãn phù hợp → **Qwen2.5-1.5B** (QLoRA) sinh kết quả NER dạng JSON.
@@ -27,13 +27,13 @@ Văn bản đầu vào
 ```
 
 **Tại sao BERT router?**  
-Dataset có ~1000+ nhãn khác nhau (open-label). Nhét toàn bộ vào prompt → token limit. BERT chọn ~20 nhãn khả năng cao nhất cho từng văn bản (Recall@15 ≈ 85–90%), giữ prompt ngắn và Qwen focus vào đúng loại thực thể.
+Dataset có ~1000+ nhãn khác nhau (open-label). Nhét toàn bộ vào prompt → token limit. BERT chọn k nhãn khả năng cao nhất cho từng văn bản, giữ prompt ngắn và Qwen focus vào đúng loại thực thể.
 
 ---
 
 ## Cài đặt
 
-**Yêu cầu:** Python 3.8+, PyTorch 2.x với CUDA, GPU ≥ 8 GB VRAM (RTX 3070 là minimum cho QLoRA Qwen 1.5B).
+**Yêu cầu:** Python 3.8+, PyTorch 2.x với CUDA, GPU ≥ 8 GB VRAM.
 
 ```bash
 # 1. Tạo conda env (hoặc dùng venv)
@@ -54,24 +54,24 @@ pip install -r requirements.txt
 ## Chạy nhanh
 
 ```bash
-cd src
-
 # Full pipeline: split data → train BERT → train Qwen → eval
-python run_pipeline.py --qwen-only \
-    --train-file ../data/train/train_final_85_rich_desc.jsonl \
-    --test-file  ../data/test/test_final_15_rich_desc.jsonl \
+# (đây là lệnh dùng để tạo ra run tốt nhất hiện tại: open_cross_rich_v3)
+python src/run_pipeline.py --qwen-only \
+    --train-file data/train/train_final_85_rich_desc.jsonl \
+    --test-file  data/test/test_final_15_rich_desc.jsonl \
     --label-strategy bert \
-    --run-id my_run_v1
+    --run-id open_cross_rich_v3
 
-# Smoke test (500 train samples, 100 test samples, 1 epoch — ~35 phút)
+# Smoke test (500 train samples, 100 test samples, 1 epoch - ~35 phút)
 bash scripts/smoke_test.sh
 bash scripts/smoke_test.sh --freq   # nhanh hơn, không train BERT
 ```
 
 Kết quả lưu tại `output/runs/<run_id>/`:
-- `phase_qwen_results.json` — F1/P/R theo từng nhãn
-- `phase_qwen_results.csv` — bảng CSV
-- `qwen_adapter/best/` — LoRA adapter đã train
+- `phase_qwen_results.json` - F1/P/R theo từng nhãn
+- `phase_qwen_results.csv` - bảng CSV
+- `qwen_adapter/best/` - LoRA adapter đã train
+- `bert_label_classifier/` - BERT classifier đã train
 
 ---
 
@@ -86,7 +86,7 @@ My_GLiNER2/
 │       └── test_final_15_rich_desc.jsonl    # 55k ví dụ
 │
 ├── src/                          # Logic pipeline chính
-│   ├── run_pipeline.py           # Entry point — CLI chạy pipeline
+│   ├── run_pipeline.py           # Entry point - CLI chạy pipeline
 │   ├── config.py                 # Tất cả config, PipelineConfig dataclass
 │   ├── bert_label_classifier.py  # BERT router: train + inference
 │   ├── label_store.py            # FrequencyLabelSelector + LabelVectorStore (FAISS)
@@ -111,16 +111,37 @@ My_GLiNER2/
 ├── output/
 │   └── runs/
 │       └── <run_id>/             # Mỗi run có thư mục riêng, không ghi đè nhau
-│           ├── train_merged_train_split.jsonl
-│           ├── train_merged_val_split.jsonl
-│           ├── qwen_adapter/best/
-│           ├── phase_qwen_results.json
-│           └── phase_qwen_results.csv
+│        
 │
 ├── requirements.txt
 ├── environment.yml
 └── scripts/smoke_test.sh
 ```
+
+---
+
+## Run ID
+
+**Run ID** là tên định danh cho một lần chạy pipeline. Mỗi run có thư mục riêng tại `output/runs/<run_id>/` chứa toàn bộ artifact: BERT classifier, Qwen adapter, kết quả eval - hoàn toàn độc lập với các run khác.
+
+Tạo run mới khi:
+- Thay đổi kiến trúc (label strategy, LoRA rank, số epoch…)
+- Train trên dataset mới hoặc mở rộng thêm label
+- Thử nghiệm hyperparameter khác nhau
+
+**Run tốt nhất hiện tại:** `open_cross_rich_v3`
+- Train: `data/train/train_final_85_rich_desc.jsonl` (~313k mẫu)
+- Test: `data/test/test_final_15_rich_desc.jsonl` (~55k mẫu)
+
+```bash
+python src/run_pipeline.py --qwen-only \
+    --train-file data/train/train_final_85_rich_desc.jsonl \
+    --test-file  data/test/test_final_15_rich_desc.jsonl \
+    --label-strategy bert \
+    --run-id open_cross_rich_v3
+```
+
+Khi thêm label mới qua Label API, hệ thống tự tạo run mới tên `open_cross_rich_v3_add_<job>` - là bản nâng cấp của `open_cross_rich_v3` với BERT được fine-tune thêm trên data của label mới và Qwen adapter được copy hoặc retrain lại từ đầu.
 
 ---
 
@@ -134,8 +155,6 @@ My_GLiNER2/
 | **Phase 2** | Train BERT label classifier (XLM-R multi-label) | ~2.3h trên 313k mẫu (3 epoch) |
 | **Phase 3** | Qwen QLoRA SFT (4-bit NF4) + hard-negative mining | ~18h/epoch (~56h cho 3 epoch full data) |
 | **Phase 4** | Qwen eval trên test set | ~14h trên 55k mẫu (~0.9s/mẫu) |
-
-> Qwen là bottleneck. Dùng `--qwen-max-samples` để giảm mạnh thời gian (VD 50k mẫu ≈ 10.5h thay vì 56h).
 
 ### Tất cả CLI flags
 
@@ -198,17 +217,17 @@ Mỗi dòng JSONL là một ví dụ:
 }
 ```
 
-`entity_descriptions` (có trong `_rich_desc.jsonl`) được dùng cho **Mod 2** — nhúng mô tả vào prompt để Qwen phân biệt nhãn tốt hơn.
+`entity_descriptions` (có trong `_rich_desc.jsonl`) được dùng để nhúng mô tả vào prompt để Qwen phân biệt nhãn tốt hơn.
 
 ---
 
-## Ba chiến lược chọn nhãn
+## Các chiến lược chọn nhãn
 
-| Strategy | Recall | Tốc độ | Khi nào dùng |
-|---|---|---|---|
-| `bert` | @15 ≈ 85–90% | Cần train ~2-4h, inference nhanh | **Production, kết quả tốt nhất** |
-| `frequency` | @100 ≈ 80% | Không cần train, build tức thì | Smoke test, bootstrap nhanh |
-| `faiss` | @20 ≈ 5% | Cần embed, tương đối chậm | Hầu như không dùng |
+| Strategy | Tốc độ | Khi nào dùng |
+|---|---|---|
+| `bert` | Cần train ~2-4h, inference nhanh | **Production, kết quả tốt nhất** |
+| `frequency` | Không cần train, build tức thì | Smoke test, bootstrap nhanh |
+| `faiss` | Cần embed, tương đối chậm | Hầu như không dùng |
 
 Chuyển đổi strategy: `--label-strategy bert` (hoặc `frequency`/`faiss`).
 
@@ -242,7 +261,7 @@ export NO_PROXY=127.0.0.1,localhost
 python scripts/ner_proxy.py
 
 # 3. ner_gateway (port 18003)
-export NER_RUN_DIR=output/runs/my_run_v1   # thư mục chứa BERT classifier
+export NER_RUN_DIR=output/runs/my_run_v1   # thư mục run_id mà bạn muốn dùng
 python scripts/ner_gateway.py
 ```
 
@@ -258,7 +277,7 @@ curl -X POST http://localhost:18003/ner \
 
 ## Thêm nhãn mới (Label API)
 
-`scripts/label_api.py` là REST API tự động hoá việc thêm entity type mới vào model tốt nhất hiện tại (`open_cross_rich_v3`). Sau khi sinh data, API **tự train tiếp BERT + Qwen**. Việc merge data vào file train gốc là **thủ công** — chỉ merge sau khi bạn tự kiểm tra chất lượng model mới.
+`scripts/label_api.py` là REST API tự động hoá việc thêm entity type mới vào model tốt nhất hiện tại (`open_cross_rich_v3`). Sau khi sinh data, API **tự train tiếp BERT + Qwen**. Việc merge data vào file train gốc là **thủ công** - chỉ merge sau khi bạn tự kiểm tra chất lượng model mới.
 
 ### Khởi động
 
@@ -289,7 +308,7 @@ tail -f label_api.log
 | `--best-run-id` | `open_cross_rich_v3` | Run chứa BERT + Qwen để train tiếp (BẮT BUỘC có cả hai) |
 | `--original-train-file` | `train_final_85_rich_desc.jsonl` | Data gốc cho Qwen retrain + registry so nhãn |
 | `--test-file` | (rỗng) | Val cho Qwen (không có → tự split 5% từ combined) |
-| `--qwen-max-samples` | `0` (dùng hết) | Giới hạn mẫu train Qwen — giảm mạnh thời gian |
+| `--qwen-max-samples` | `0` (dùng hết) | Giới hạn mẫu train Qwen - giảm mạnh thời gian |
 | `--qwen-epochs` | `3` | Số epoch Qwen |
 | `--skip-qwen-train` | off | **Fast path**: chỉ train BERT, giữ nguyên Qwen adapter cũ |
 | `--skip-training` | off | Chỉ gen data, không train gì |
@@ -299,7 +318,7 @@ tail -f label_api.log
 
 > **Lưu ý hiển thị:** Nếu không có `jq`, thêm `| python3 -m json.tool --no-ensure-ascii` vào cuối mỗi lệnh để in JSON có dấu tiếng Việt đúng. Nếu Python < 3.9: `| python3 -c "import sys,json; print(json.dumps(json.load(sys.stdin), ensure_ascii=False, indent=2))"`.
 
-**1. Kiểm tra nhãn** — so với 41 nhãn thực trong tập train (không side effect):
+**1. Kiểm tra nhãn** - so với 41 nhãn thực trong tập train (không side effect):
 
 ```bash
 curl -sX POST localhost:9000/labels/check \
@@ -319,7 +338,7 @@ curl -sX POST localhost:9000/labels/estimate \
 ```
 Trả về ước tính tách riêng `bert_continued` (phút) và `qwen_retrain` (giờ), calibrate từ run thật, phản ánh đúng các flag server đang bật.
 
-**3. Sinh data + train** (side effect — cần vLLM đang chạy ở `vllm_port`):
+**3. Sinh data + train** (side effect - cần vLLM đang chạy ở `vllm_port`):
 
 ```bash
 curl -sX POST localhost:9000/labels/generate \
@@ -349,7 +368,7 @@ Trạng thái: `queued → generating → bert_training → qwen_training → co
 ```
 gen data (vLLM) → data/generated/<job_id>/synthetic_<lang>_<label>.jsonl
      │
-     ▼ BERT: build_continued() — train TIẾP trên GEN DATA (2 epoch, ~vài phút)
+     ▼ BERT: build_continued() - train TIẾP trên GEN DATA (2 epoch, ~vài phút)
      │        mở rộng head cho nhãn mới, backup bản cũ trước khi ghi đè
      │
      ▼ Qwen: (nếu KHÔNG --skip-qwen-train)
@@ -359,20 +378,20 @@ gen data (vLLM) → data/generated/<job_id>/synthetic_<lang>_<label>.jsonl
      ▼ Lưu vào output/runs/<best-run-id>_add_<job6>/  (KHÔNG đè lên bản gốc)
 ```
 
-### Thời gian train (calibrate từ v3, thêm 1 nhãn ~6000 mẫu)
+### Thời gian train (tiếp tục từ v3, thêm 1 nhãn ~6000 mẫu)
 
 | Cấu hình | Tổng thời gian train |
 |---|---|
-| `--skip-qwen-train` (chỉ BERT) | **~5 phút** ✅ khuyến nghị |
+| `--skip-qwen-train` (chỉ BERT) | **~5 phút** |
 | `--qwen-max-samples 30000` | ~6.5 giờ |
 | `--qwen-max-samples 50000` | ~11 giờ |
 | Full data (mặc định) | ~69 giờ |
 
-> BERT **bắt buộc** train tiếp (nó chọn top-K nhãn → phải biết nhãn mới). Qwen thường KHÔNG cần retrain vì nó đọc description trong prompt để nhận nhãn mới zero-shot — chỉ retrain khi nhãn mới overlap ngữ nghĩa với nhãn cũ hoặc cần precision cao.
+> BERT **bắt buộc** train tiếp (nó chọn top-K nhãn → phải biết nhãn mới). Qwen thường KHÔNG cần retrain vì nó đọc description trong prompt để nhận nhãn mới zero-shot - chỉ retrain khi nhãn mới overlap ngữ nghĩa với nhãn cũ hoặc cần precision cao.
 
 ### Sau khi train xong
 
-Model mới nằm ở `output/runs/<best-run-id>_add_<job6>/`. Tự kiểm tra chất lượng; **nếu đạt** mới merge gen data vào file train gốc (thủ công) và cập nhật serving. API **không** tự merge để tránh nhiễm data kém.
+Model mới nằm ở `output/runs/<best-run-id>_add_<job_id>/`. Tự kiểm tra chất lượng; **nếu đạt** mới merge gen data vào file train gốc (thủ công) và cập nhật serving. API **không** tự merge để tránh nhiễm data kém.
 
 ---
 
@@ -412,7 +431,7 @@ Tăng `top_k` → recall cao hơn nhưng prompt dài hơn → Qwen chậm hơn. 
 Sửa trong [src/config.py](src/config.py):
 
 ```python
-qwen_lora_r: int = 16        # rank — tăng lên 32/64 để model capacity lớn hơn
+qwen_lora_r: int = 16        # rank - tăng lên 32/64 để model capacity lớn hơn
 qwen_lora_alpha: float = 32  # thường = 2 × lora_r
 qwen_lora_dropout: float = 0.05
 ```
@@ -437,14 +456,12 @@ python src/run_pipeline.py --qwen-only --qwen-constrained-decoding ...
 | Script | Mục đích |
 |---|---|
 | `scripts/smoke_test.sh` | End-to-end test với data nhỏ |
-| `scripts/label_similarity.py` | So sánh nhãn mới với nhãn hiện có — dùng bởi `label_api.py` |
+| `scripts/label_similarity.py` | So sánh nhãn mới với nhãn hiện có - dùng bởi `label_api.py` |
 
 ---
 
 ## Ghi chú kỹ thuật
 
-- **Prompt parity**: `src/qwen_prompt.py` là nguồn duy nhất cho prompt format. Train, eval offline, và serving dùng đúng một hàm — không có drift.
+- **Prompt parity**: `src/qwen_prompt.py` là nguồn duy nhất cho prompt format. Train, eval offline, và serving dùng đúng một hàm - không có drift.
 - **NaN guard**: `GradGuardedTrainer` trong `qwen_train.py` skip optimizer step khi gradient NaN (hay xảy ra với bf16 + QLoRA), bảo vệ adapter khỏi corruption.
-- **PyTorch 2.6 compat**: `_guarded_step` được wrap bằng `types.MethodType` để `step.__func__` tồn tại — tránh crash `patch_track_step_called`.
-- **Seq length auto-raise**: Khi dùng Mod 2 (descriptions), code tự nâng `max_seq_length` từ 512 lên 1024 để tránh cắt assistant target → NaN loss.
 - **Run isolation**: Mỗi run có thư mục riêng `output/runs/<run_id>/`. Có thể chạy song song nhiều experiment mà không xung đột.
