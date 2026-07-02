@@ -2,18 +2,18 @@
 Full-pipeline NER gateway - the SINGLE entry point for end users (e.g. a demo).
 
 This is the piece that makes the served system behave EXACTLY like the
-open_1k_v1 pipeline did at eval time:
+open_cross_rich_v3 pipeline did at eval time:
 
     raw text
        │
        ▼
     [1] BERT label router  (XLM-R classifier, this process, CPU)
-        BertLabelClassifier.retrieve(text, top_k=20)  ->  top-20 labels
+        BertLabelClassifier.retrieve(text, top_k=15)  ->  top-15 labels
        │
        ▼
-    [2] Build the trained prompt:
+    [2] Build the trained prompt (Mod 2 — label descriptions):
         system = <exact SFT system prompt>
-        user   = "Entity types: <top-20>\n\nText: <text>"
+        user   = "Entity types:\n- LABEL: <description>\n...\n\nText: <text>"
        │
        ▼
     [3] Qwen (vLLM, separate process/GPU)  ->  JSON array of {text, label}
@@ -36,13 +36,13 @@ Then the user only sends raw text:
       -d '{"text": "Nguyễn Văn A sống ở Hà Nội."}'
 
 Env vars (all optional):
-    NER_RUN_DIR        run dir with the BERT classifier   (default output/runs/open_1k_v1)
+    NER_RUN_DIR        run dir with the BERT classifier   (default output/runs/open_cross_rich_v3)
     NER_UPSTREAM       NER endpoint to call               (default http://127.0.0.1:18002)
                        -> defaults to ner_proxy (18002) so long paragraphs get
                           sentence-split. Point at vLLM (18001) directly to match
                           eval exactly (whole text, no split).
-    NER_MODEL_NAME     model/LoRA name to request         (default open_1k_v1)
-    NER_TOP_K          labels BERT routes per text        (default 20, matches eval)
+    NER_MODEL_NAME     model/LoRA name to request         (default open_cross_rich_v3)
+    NER_TOP_K          labels BERT routes per text        (default 15, matches eval)
     NER_MAX_TOKENS     generation cap per request         (default 256)
     NER_FILTER_LABELS  drop entities whose label isn't    (default 1)
                        in the routed set
@@ -80,10 +80,10 @@ os.environ.setdefault("no_proxy", "localhost,127.0.0.1,0.0.0.0")
 os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1,0.0.0.0")
 
 # --- Config ---------------------------------------------------------------
-RUN_DIR = os.getenv("NER_RUN_DIR", os.path.join(_REPO_ROOT, "output", "runs", "open_1k_v1"))
+RUN_DIR = os.getenv("NER_RUN_DIR", os.path.join(_REPO_ROOT, "output", "runs", "open_cross_rich_v3"))
 UPSTREAM = os.getenv("NER_UPSTREAM", "http://127.0.0.1:18002").rstrip("/")  # ner_proxy (split); use 18001 for vLLM direct
-MODEL_NAME = os.getenv("NER_MODEL_NAME", "open_1k_v1")
-TOP_K = int(os.getenv("NER_TOP_K", "20"))           # matches config.label_store_top_k
+MODEL_NAME = os.getenv("NER_MODEL_NAME", "open_cross_rich_v3")
+TOP_K = int(os.getenv("NER_TOP_K", "15"))           # matches --label-store-top-k 15 used in training
 MAX_TOKENS = int(os.getenv("NER_MAX_TOKENS", "256"))
 FILTER_LABELS = os.getenv("NER_FILTER_LABELS", "1") == "1"
 TIMEOUT_S = float(os.getenv("NER_TIMEOUT", "60"))
@@ -117,7 +117,7 @@ logger.info("Loading BERT label router from %s (CPU) ...", RUN_DIR)
 _BERT: BertLabelClassifier = BertLabelClassifier.load_cpu(RUN_DIR)
 logger.info("BERT router ready: %d labels, top_k=%d", len(_BERT), TOP_K)
 
-app = FastAPI(title="Open-NER 1K - Full Pipeline Gateway")
+app = FastAPI(title="Open-NER Pipeline Gateway (open_cross_rich_v3)")
 
 
 class NERRequest(BaseModel):

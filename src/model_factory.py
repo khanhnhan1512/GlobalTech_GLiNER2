@@ -51,6 +51,24 @@ def load_qwen_backend(cfg: "PipelineConfig") -> "QwenNERBackend":
     if use_descriptions and not descriptions and cfg.labels_csv_path and os.path.exists(cfg.labels_csv_path):
         descriptions = load_label_descriptions_csv(cfg.labels_csv_path)
         src = "labels_csv"
+    if use_descriptions and not descriptions:
+        # Mirror the training fallback: extract descriptions from entity_descriptions in the
+        # training JSONL. Covers runs created before save_prompt_artifacts was wired in,
+        # or downloaded run folders missing qwen_label_descriptions.json.
+        from evaluate import extract_label_schema_from_data
+        train_split = cfg.merged_train_path.replace(".jsonl", "_train_split.jsonl")
+        for candidate in (train_split, cfg.train_company_path):
+            if candidate and os.path.exists(candidate):
+                descriptions = extract_label_schema_from_data(candidate)
+                if descriptions:
+                    src = f"train_jsonl_fallback ({os.path.basename(candidate)})"
+                    break
+        if not descriptions:
+            logger.warning(
+                "Mod2: use_descriptions=True but no descriptions found in run_dir, "
+                "labels_csv, or train JSONL - falling back to names-only."
+            )
+            use_descriptions = False
     if use_descriptions:
         logger.info("Mod2: label descriptions enabled (%d from %s).", len(descriptions), src)
 

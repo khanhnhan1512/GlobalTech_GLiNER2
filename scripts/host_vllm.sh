@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # ============================================================================
-# Host the open_1k_v1 NER model with vLLM (OpenAI-compatible server).
+# Host the open_cross_rich_v3 NER model with vLLM (OpenAI-compatible server).
 #
 # Serves the fine-tuned Qwen2.5-1.5B-Instruct + LoRA adapter from run_id
-# open_1k_v1 so that scripts/ner_proxy.py (or any OpenAI client) can call it.
+# open_cross_rich_v3 so that scripts/ner_proxy.py (or any OpenAI client) can
+# call it.
 #
 # WHY each flag matters (this is where "all-zeros" output comes from if wrong):
 #   --enable-lora + --lora-modules : without these vLLM serves the BARE base
@@ -23,7 +24,7 @@
 #   bash scripts/host_vllm.sh
 #   PORT=18001 GPU_MEM_UTIL=0.30 bash scripts/host_vllm.sh
 #
-# Client must request the model by the LoRA name (default: open_1k_v1).
+# Client must request the model by the LoRA name (default: open_cross_rich_v3).
 # ============================================================================
 set -euo pipefail
 
@@ -32,7 +33,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 # --- Config (override via env vars) -----------------------------------------
-RUN_ID="${RUN_ID:-open_1k_v1}"
+RUN_ID="${RUN_ID:-open_cross_rich_v3}"
 BASE_MODEL="${BASE_MODEL:-Qwen/Qwen2.5-1.5B-Instruct}"
 ADAPTER_DIR="${ADAPTER_DIR:-${REPO_ROOT}/output/runs/${RUN_ID}/qwen_adapter/best}"
 LORA_NAME="${LORA_NAME:-${RUN_ID}}"          # client uses this as `model`

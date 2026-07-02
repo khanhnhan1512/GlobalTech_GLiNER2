@@ -27,7 +27,7 @@ Input text
 ```
 
 **Why a BERT router?**  
-The dataset has 1000+ distinct labels (open-label). Putting all of them in the prompt exceeds the token limit. The BERT router selects the ~20 most likely labels for each text (Recall@15 ≈ 85–90%), keeping prompts short so Qwen can focus on the right entity types.
+The dataset has many distinct labels (open-label). Putting all of them in the prompt exceeds the token limit. The BERT router selects the ~20 most likely labels for each text (Recall@15 ≈ 85–90%), keeping prompts short so Qwen can focus on the right entity types.
 
 ---
 
@@ -60,7 +60,8 @@ python src/run_pipeline.py --qwen-only \
     --train-file data/train/train_final_85_rich_desc.jsonl \
     --test-file  data/test/test_final_15_rich_desc.jsonl \
     --label-strategy bert \
-    --run-id open_cross_rich_v3
+    --run-id open_cross_rich_v3\
+    --label-store-top-k 15
 
 # Smoke test (500 train samples, 100 test samples, 1 epoch - ~35 min)
 bash scripts/smoke_test.sh

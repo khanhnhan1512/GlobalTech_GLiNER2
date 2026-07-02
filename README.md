@@ -27,7 +27,7 @@ Văn bản đầu vào
 ```
 
 **Tại sao BERT router?**  
-Dataset có ~1000+ nhãn khác nhau (open-label). Nhét toàn bộ vào prompt → token limit. BERT chọn k nhãn khả năng cao nhất cho từng văn bản, giữ prompt ngắn và Qwen focus vào đúng loại thực thể.
+Dataset có nhiều nhãn khác nhau (open-label). Nhét toàn bộ vào prompt → token limit. BERT chọn k nhãn khả năng cao nhất cho từng văn bản, giữ prompt ngắn và Qwen focus vào đúng loại thực thể.
 
 ---
 
@@ -60,7 +60,8 @@ python src/run_pipeline.py --qwen-only \
     --train-file data/train/train_final_85_rich_desc.jsonl \
     --test-file  data/test/test_final_15_rich_desc.jsonl \
     --label-strategy bert \
-    --run-id open_cross_rich_v3
+    --run-id open_cross_rich_v3\
+    --label-store-top-k 15
 
 # Smoke test (500 train samples, 100 test samples, 1 epoch - ~35 phút)
 bash scripts/smoke_test.sh
