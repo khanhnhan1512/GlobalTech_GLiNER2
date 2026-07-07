@@ -1,0 +1,114 @@
+% !TEX program = xelatex
+\documentclass[12pt,a4paper]{article}
+
+% --- Packages ---
+\usepackage{fontspec}
+\usepackage{geometry}
+\geometry{a4paper, margin=1in}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{authblk}
+\usepackage{caption}
+\usepackage{setspace}
+\usepackage{longtable}
+\usepackage{xcolor}
+
+% --- Formatting ---
+\setstretch{1.15}
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    filecolor=magenta,      
+    urlcolor=cyan,
+    pdftitle={Báo cáo Kết quả NER},
+}
+
+\begin{document}
+
+\textbf{Báo cáo Đánh giá Hiệu năng Mô hình Khai phá Thực thể (NER) trên Tập dữ liệu Đa ngữ và Đơn ngữ}
+
+\section{EDA tập dữ liệu final (tiếng Việt + tiếng Trung)}
+
+Tập dữ liệu đa ngữ (Tiếng Việt và Tiếng Trung) bao gồm 41 nhãn thực thể. 
+\begin{itemize}
+    \item \textbf{Train: 313,913 mẫu}
+    \item \textbf{Test: 55,397 mẫu}
+\end{itemize}
+Chi tiết phân phối của 41 nhãn được thống kê từ cao xuống thấp tại Bảng \ref{tab:eda}.
+
+\begin{table}[hbt!]
+\centering
+\caption{Phân phối số lượng thực thể của 41 nhãn trong tập Huấn luyện (Train)}
+\label{tab:eda}
+\small
+\begin{tabular}{lr | lr}
+\toprule
+\textbf{Nhãn (Label)} & \textbf{Số lượng} & \textbf{Nhãn (Label)} & \textbf{Số lượng} \\
+\midrule
+COUNTRY & 164,009 & POSITION & 2,205 \\
+DISPLACED\_PEOPLE & 146,863 & DISTANCE & 1,625 \\
+STATEMENT\_DATE & 53,573 & AIRPORT\_CITY & 1,331 \\
+TIME & 34,502 & WEBSITE\_URL & 1,224 \\
+PER & 30,504 & VERB & 1,009 \\
+LOC & 21,484 & EMAIL & 724 \\
+GROWTH\_RATE & 20,400 & SPORTS\_TEAM & 641 \\
+EVENT\_DATE & 16,042 & VIEWPOINT & 339 \\
+BRAND & 13,967 & CLOTHING & 272 \\
+BUILDING & 13,221 & AIRSPACE\_CLOSURE & 2,761 \\
+PRODUCER & 11,366 & CRYPTOCURRENCY\_PRICE & 252 \\
+BOND\_YIELD & 9,421 & OPEC\_MEMBER & 217 \\
+ORG & 8,194 & CONFIDENTIALITY\_REQUEST & 215 \\
+COMPATIBLE\_MODEL & 7,041 & AWARD & 202 \\
+DRUG & 5,705 & JAVASCRIPT & 172 \\
+THING & 5,376 & POINT\_CHANGE & 169 \\
+SYMPTOM & 5,315 & MARKETING\_CAMPAIGN & 162 \\
+PRODUCT\_NAME & 4,989 & ARCHIPELAGO & 103 \\
+CURRENCY & 4,634 & OPERATING\_SYSTEM & 54 \\
+ & & SONG & 34 \\
+ & & HASHTAG & 39 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Đánh giá Hiệu năng Mô hình}
+
+Các mô hình được đánh giá thông qua các chỉ số đo lường tiêu chuẩn: Micro Precision, Micro Recall, Micro F1 và Macro F1. Thời gian suy luận trung bình (Inference Time) cũng được ghi nhận nhằm đánh giá khả năng triển khai thực tế của kiến trúc Qwen.
+
+\begin{table}[hbt!]
+\centering
+\caption{Tổng hợp kết quả đánh giá các cấu hình Qwen/Qwen2.5-1.5B-Instruct (Fine-tuned)}
+\label{tab:results}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l cccc c p{6cm}}
+\toprule
+\textbf{Run ID} & \textbf{Precision} & \textbf{Recall} & \textbf{Micro F1} & \textbf{Macro F1} & \textbf{Time (ms)} & \textbf{Mô tả \& Ghi chú} \\
+\midrule
+\multicolumn{7}{c}{\textit{Tập Đa ngữ Việt - Trung (41 Labels, Test Size: 55,397)}} \\
+\midrule
+open\_cross\_vn\_cn\_v1 & 0.7677 & 0.6419 & 0.6992 & 0.5554 & 944 & \textit{Prompt có Label Description} (Chưa cập nhật Description, chỉ test trên 2,000 mẫu) \\
+open\_cross\_rich\_v3 & \textbf{0.8147} & 0.7302 & \textbf{0.7701} & \textbf{0.6482} & 927 & \textit{Prompt có Label Description} (Đã bổ sung bộ Description chuẩn mực) \\
+cross\_v1 & 0.5414 & \textbf{0.8251} & 0.6538 & 0.5245 & 1,270 & \textit{Prompt không có Label Description} (Sử dụng Description trống) \\
+cross\_v3\_decs & 0.5420 & 0.8214 & 0.6531 & 0.5059 & 1,172 & \textit{Prompt không có Label Description} (Đã có sẵn data Description chuẩn nhưng không truyền vào prompt) \\
+\midrule
+\multicolumn{7}{c}{\textit{Tập Tiếng Việt (1,000 Labels, Test Size: 47,467)}} \\
+\midrule
+open\_1k\_v1 & 0.3139 & 0.2296 & 0.2652 & 0.0908 & 1,467 & 1k labels có description. Prompt không đưa Label Description vào. \\
+open\_1k\_ne & \textbf{0.3571} & \textbf{0.2636} & \textbf{0.3033} & \textbf{0.1030} & 1,287 & Bổ sung \textbf{50\% Negative Sample}. Cải thiện hiệu năng rõ rệt so với bản v1. \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\section{Kết luận}
+
+Từ Bảng \ref{tab:results}, có thể rút ra hai kết luận quan trọng đối với phương pháp tinh chỉnh (fine-tuning) LLM cho tác vụ trích xuất thông tin:
+
+\begin{enumerate}
+    \item \textbf{Tầm quan trọng của Semantic Description:} Cấu hình \texttt{open\_cross\_rich\_v3} đạt điểm Micro F1 cao nhất (0.7701). Việc ghép nối trực tiếp định nghĩa/mô tả của nhãn (Label Descriptions) vào Prompt giúp mô hình Decoder dự đoán chính xác hơn đáng kể so với việc chỉ đưa danh sách tên nhãn (Micro F1 đạt 0.6531 ở bản \texttt{cross\_v3\_decs}), đồng thời giảm lượng thời gian suy luận rác.
+    \item \textbf{Hiệu quả của Negative Sampling:} Đối với không gian nhãn khổng lồ (1,000 labels), việc bổ sung 50\% mẫu tiêu cực (negative samples) ở cấu hình \texttt{open\_1k\_ne} đã giúp cải thiện độ chính xác (Precision) từ 0.3139 lên 0.3571 và F1-Score từ 0.2652 lên 0.3033, đồng thời giảm thời gian sinh từ 1,467ms xuống 1,287ms. Kỹ thuật này giúp mô hình giảm thiểu hiện tượng ảo giác (hallucination) đối với các thực thể không liên quan.
+\end{enumerate}
+
+\end{document}
