@@ -1,40 +1,3 @@
-"""
-bert_label_classifier.py - Supervised multi-label classifier for label retrieval.
-
-Trains a multilingual encoder (default: XLM-RoBERTa-base, 100 languages) to predict
-which entity-type labels are present in a given text. At inference time, returns
-text-specific top-K labels to feed into the Qwen NER prompt - replacing the static
-frequency-based selection.
-
-Architecture
-------------
-  XLM-RoBERTa-base (278M) → [CLS] embedding (768d) → Linear(768, num_labels) → Sigmoid
-  Loss: BCEWithLogitsLoss with per-label pos_weight to handle extreme class imbalance
-        (each doc has ~5 positive labels out of 3997 → 99.9% negatives)
-
-Interface (same as LabelVectorStore / FrequencyLabelSelector)
------------------------------------------------------------
-  cls.build(train_path, save_dir)          -> BertLabelClassifier
-  cls.load(save_dir)                       -> BertLabelClassifier
-  cls.exists(save_dir)                     -> bool
-  .retrieve_batch(texts, top_k, embedder)  -> List[List[str]]
-  .retrieve(text, top_k)                   -> List[str]
-  .all_labels                              -> List[str]
-  len(selector)                            -> int
-
-Usage
------
-  # Training (one-time, ~2-4h on RTX 3070)
-  selector = BertLabelClassifier.build(
-      train_path="output/runs/qwen_open4k_v1/train_merged.jsonl",
-      save_dir="output/runs/qwen_bert_v1",
-  )
-
-  # Inference
-  selector = BertLabelClassifier.load("output/runs/qwen_bert_v1")
-  labels_per_text = selector.retrieve_batch(texts, top_k=15)
-"""
-
 from __future__ import annotations
 
 import json
@@ -59,7 +22,7 @@ _DEFAULT_BERT_MODEL = "FacebookAI/xlm-roberta-base"
 _EPOCHS = 3
 _BATCH_SIZE = 32
 _LR = 2e-5
-_VAL_RATIO = 0.05          # 5% val (284K docs → ~14K val, plenty)
+_VAL_RATIO = 0.05          # 5% val (284K docs -> ~14K val, plenty)
 _MAX_SEQ_LEN = 512         # XLM-R supports up to 512 tokens
 _PATIENCE = 2              # early stopping patience (epochs)
 _LOG_STEPS = 500           # log training loss every N steps
@@ -100,7 +63,7 @@ def _backup_existing_classifier(target_dir: str) -> Optional[str]:
 
 
 class BertLabelClassifier:
-    """Multilingual BERT multi-label classifier for text → top-K label prediction."""
+    """Multilingual BERT multi-label classifier for text -> top-K label prediction."""
 
     def __init__(
         self,
@@ -274,10 +237,10 @@ class BertLabelClassifier:
                 best_val_loss = avg_val_loss
                 patience_counter = 0
                 best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
-                logger.info("  → New best val loss: %.4f (saved)", best_val_loss)
+                logger.info("  -> New best val loss: %.4f (saved)", best_val_loss)
             else:
                 patience_counter += 1
-                logger.info("  → No improvement (%d/%d patience)", patience_counter, _PATIENCE)
+                logger.info("  -> No improvement (%d/%d patience)", patience_counter, _PATIENCE)
                 if patience_counter >= _PATIENCE:
                     logger.info("Early stopping at epoch %d", epoch)
                     break
@@ -395,7 +358,7 @@ class BertLabelClassifier:
                 nn.init.zeros_(new_head.bias[num_labels_old:])
             classifier_head = new_head
             logger.info(
-                "Head expanded: %d → %d neurons (%d new labels)",
+                "Head expanded: %d -> %d neurons (%d new labels)",
                 num_labels_old, num_labels_new, len(new_labels),
             )
         else:
@@ -494,7 +457,7 @@ class BertLabelClassifier:
             if avg_val < best_val_loss - 1e-4:
                 best_val_loss = avg_val
                 best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
-                logger.info("  → New best val loss: %.4f", best_val_loss)
+                logger.info("  -> New best val loss: %.4f", best_val_loss)
 
         if best_state is not None:
             model.load_state_dict(best_state)

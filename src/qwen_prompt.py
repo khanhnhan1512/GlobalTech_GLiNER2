@@ -1,26 +1,3 @@
-"""
-qwen_prompt.py - SINGLE source of truth for the Qwen NER prompt.
-
-Why this module exists
-----------------------
-The exact prompt the Qwen model sees was previously hand-duplicated in four
-places: src/qwen_train.py (training), src/qwen_ner.py (offline eval inference),
-scripts/ner_gateway.py + scripts/ner_proxy.py (production serving). Any drift
-between them moves the model off-distribution and silently hurts accuracy.
-
-Mod 2 (label descriptions) makes that drift risk acute, so all four sites now
-import the format from here. Change the prompt ONCE, here, and every path stays
-byte-for-byte identical.
-
-It also owns:
-  - the label→description loader (Mod 2),
-  - persistence of the prompt contract to a run dir so inference reproduces the
-    exact format the model was trained with (no flag-mismatch foot-guns),
-  - the JSON schema builder for constrained decoding (Mod 3).
-
-This module imports only the stdlib so it loads cheaply from both ``src`` (as
-``qwen_prompt``) and the repo root (as ``src.qwen_prompt``).
-"""
 from __future__ import annotations
 
 import csv
@@ -131,7 +108,7 @@ def load_prompt_config(run_dir: str) -> Dict:
 
 
 def load_label_descriptions(run_dir: str) -> Dict[str, str]:
-    """Return the saved label→description map ({} if absent)."""
+    """Return the saved label->description map ({} if absent)."""
     p = os.path.join(run_dir, LABEL_DESCRIPTIONS_FILE)
     if os.path.exists(p):
         try:

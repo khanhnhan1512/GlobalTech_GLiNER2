@@ -1,16 +1,3 @@
-"""
-qwen_ner.py - QwenNERBackend: local generative NER via a fine-tuned Qwen2.5 model.
-
-Loads a base Qwen2.5 model with a LoRA adapter (saved by qwen_train.py) and
-implements the NERBackend interface so it slots into evaluate.py unchanged.
-
-Inference strategy
-------------------
-- 4-bit quantization for low VRAM usage (same as training)
-- Batched generation: multiple texts in one call via padding
-- Output parsed as JSON; falls back to regex extraction on parse failure
-"""
-
 from __future__ import annotations
 
 import json
@@ -66,7 +53,7 @@ def _parse_response(response_text: str) -> List[Dict[str, str]]:
 
 
 def _group_by_label(items: List[Dict[str, str]]) -> Dict[str, List[str]]:
-    """Convert [{text, label}, ...] → {LABEL: [text, ...], ...}."""
+    """Convert [{text, label}, ...] -> {LABEL: [text, ...], ...}."""
     result: Dict[str, List[str]] = {}
     for item in items:
         label = item.get("label", "").upper()

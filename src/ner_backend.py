@@ -1,11 +1,3 @@
-"""
-ner_backend.py - Abstract NER backend interface.
-
-Defines a common protocol that all NER backends must implement,
-enabling the pipeline to swap between Qwen, LLM-based, or any
-future NER engine without changing the evaluation or reporting logic.
-"""
-
 from __future__ import annotations
 
 import logging

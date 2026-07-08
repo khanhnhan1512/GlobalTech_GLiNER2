@@ -1,10 +1,3 @@
-"""
-config.py - Central configuration for the Vietnamese NER pipeline.
-
-All path constants, label maps, and dataclasses live here so that
-every other module imports from a single source of truth.
-"""
-
 from __future__ import annotations
 
 import datetime
@@ -66,7 +59,7 @@ STANDARD_DESCRIPTIONS: Dict[str, str] = {
 }
 
 # ---------------------------------------------------------------------------
-# Label normalisation map  (synthetic → canonical)
+# Label normalisation map  (synthetic -> canonical)
 #
 # Keys are all observed variant spellings from synthetic datasets.
 # Values are canonical labels from CANONICAL_LABELS.
@@ -218,7 +211,7 @@ LABEL_MAP: Dict[str, str] = {
     "may_bay": "TRANSPORTATION",
     # --- SOFTWARE / IT (map to ORGANIZATION when referring to products/companies) ---
     # These appear in train_synthetic_1.jsonl domain (IT contracts)
-    "phần_mềm": "ORGANIZATION",   # software product → treated as named entity under ORG
+    "phần_mềm": "ORGANIZATION",   # software product -> treated as named entity under ORG
     "phan_mem": "ORGANIZATION",
     "hệ_thống": "ORGANIZATION",
     "he_thong": "ORGANIZATION",
@@ -229,35 +222,35 @@ LABEL_MAP: Dict[str, str] = {
     "dịch_vụ": "ORGANIZATION",
     "dich_vu": "ORGANIZATION",
     # --- gen_v3 / spaCy-style labels (missing from earlier versions) ---
-    "TIME": "DATETIME",        # spaCy TIME → DATETIME
-    "DATE": "DATETIME",        # spaCy DATE → DATETIME
-    "MONEY": "QUANTITY",       # monetary amounts → QUANTITY
-    "PERCENT": "QUANTITY",     # percentages → QUANTITY
+    "TIME": "DATETIME",        # spaCy TIME -> DATETIME
+    "DATE": "DATETIME",        # spaCy DATE -> DATETIME
+    "MONEY": "QUANTITY",       # monetary amounts -> QUANTITY
+    "PERCENT": "QUANTITY",     # percentages -> QUANTITY
     "PERCENTAGE": "QUANTITY",  # alternate spelling
-    "CARDINAL": "QUANTITY",    # cardinal numbers → QUANTITY
-    "ORDINAL": "QUANTITY",     # ordinal numbers → QUANTITY
-    "ORG": "ORGANIZATION",     # spaCy ORG → ORGANIZATION
-    "GPE": "LOCATION",         # geopolitical entity → LOCATION
-    "FAC": "LOCATION",         # facility → LOCATION
-    "FACILITY": "LOCATION",    # facility (long form) → LOCATION
-    "LOC": "LOCATION",         # spaCy LOC → LOCATION
-    "NORP": "ORGANIZATION",    # nationality/religious/political group → ORGANIZATION
-    "PRODUCT": "ORGANIZATION", # named product → ORGANIZATION
-    "WORK_OF_ART": "EVENT",    # named works → EVENT
-    "JOB_TITLE": "ROLE",       # job title → ROLE
-    "JOB": "ROLE",             # job → ROLE
-    "TITLE": "ROLE",           # title → ROLE
-    "POSITION": "ROLE",        # position → ROLE
-    "PHONE": "QUANTITY",       # phone numbers → QUANTITY
+    "CARDINAL": "QUANTITY",    # cardinal numbers -> QUANTITY
+    "ORDINAL": "QUANTITY",     # ordinal numbers -> QUANTITY
+    "ORG": "ORGANIZATION",     # spaCy ORG -> ORGANIZATION
+    "GPE": "LOCATION",         # geopolitical entity -> LOCATION
+    "FAC": "LOCATION",         # facility -> LOCATION
+    "FACILITY": "LOCATION",    # facility (long form) -> LOCATION
+    "LOC": "LOCATION",         # spaCy LOC -> LOCATION
+    "NORP": "ORGANIZATION",    # nationality/religious/political group -> ORGANIZATION
+    "PRODUCT": "ORGANIZATION", # named product -> ORGANIZATION
+    "WORK_OF_ART": "EVENT",    # named works -> EVENT
+    "JOB_TITLE": "ROLE",       # job title -> ROLE
+    "JOB": "ROLE",             # job -> ROLE
+    "TITLE": "ROLE",           # title -> ROLE
+    "POSITION": "ROLE",        # position -> ROLE
+    "PHONE": "QUANTITY",       # phone numbers -> QUANTITY
     "PHONE_NUMBER": "QUANTITY",
-    "EMAIL": "QUANTITY",       # email addresses → QUANTITY
-    "ID": "QUANTITY",          # ID numbers → QUANTITY
+    "EMAIL": "QUANTITY",       # email addresses -> QUANTITY
+    "ID": "QUANTITY",          # ID numbers -> QUANTITY
     "ID_CARD": "QUANTITY",
     "ID_NUMBER": "QUANTITY",
     "CARD_ID": "QUANTITY",
     "CARD": "QUANTITY",
     "NUMBER": "QUANTITY",
-    "DOCUMENT": "LAW",         # legal documents → LAW
+    "DOCUMENT": "LAW",         # legal documents -> LAW
     "DOCUMENT_ID": "LAW",
     "DOCUMENT_NUMBER": "LAW",
     "DECISION": "LAW",
@@ -268,15 +261,15 @@ LABEL_MAP: Dict[str, str] = {
     "CASE_ID": "LAW",
     "CASE_NUMBER": "LAW",
     "CASE": "LAW",
-    "DRUG": "DISEASE",         # drug/medicine names → DISEASE context
+    "DRUG": "DISEASE",         # drug/medicine names -> DISEASE context
     "MEDICATION": "DISEASE",
     "MEDICINE": "DISEASE",
     "DISEASE": "DISEASE",
-    "PROCEDURE": "DISEASE",    # medical procedures → DISEASE context
+    "PROCEDURE": "DISEASE",    # medical procedures -> DISEASE context
     "TREATMENT": "DISEASE",
     "SYMPTOM": "DISEASE",
     "MEDICAL_CONDITION": "DISEASE",
-    "MISC": "ORGANIZATION",    # miscellaneous named entities → ORGANIZATION fallback
+    "MISC": "ORGANIZATION",    # miscellaneous named entities -> ORGANIZATION fallback
     "LANGUAGE": "ORGANIZATION",
     "NATIONALITY": "ORGANIZATION",
     "COUNTRY": "LOCATION",
@@ -387,7 +380,7 @@ class PipelineConfig:
       - p95 text length ~118 words ≈ 170 tokens
       - per-example label list ≈ 150 tokens (positive + ~10 distractors)
       - JSON output ≈ 120 tokens
-      - Total p95 ≈ 440 tokens → 512 covers >99% of examples
+      - Total p95 ≈ 440 tokens -> 512 covers >99% of examples
     Reduces activation VRAM ~40% vs 1024, enabling batch=2 on RTX 3070 (8 GB).
     Override: cfg.qwen_max_seq_length = 1024 if longer sequences needed.
     """
@@ -395,7 +388,7 @@ class PipelineConfig:
     qwen_max_train_samples: int = 0
     """Max training examples for Qwen SFT. 0 = use all examples.
     Useful for large datasets (e.g. train_open_10k.jsonl with 268k rows).
-    Subsample is random (seeded by random_seed) → written to train_qwen_sampled.jsonl.
+    Subsample is random (seeded by random_seed) -> written to train_qwen_sampled.jsonl.
     CLI: --qwen-max-samples 30000
     """
 

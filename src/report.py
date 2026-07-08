@@ -1,17 +1,3 @@
-"""
-report.py - Vietnamese Markdown report generation.
-
-Generates a structured Vietnamese-language report comparing Phase 1 (baseline)
-and Phase 3 (fine-tuned) evaluation results, including:
-  - Executive summary (tóm tắt điều hành)
-  - Dataset description table
-  - Per-threshold result tables for both phases
-  - Per-entity-type comparison table with delta indicators
-  - Fine-tuning configuration summary
-  - Data normalisation audit summary
-  - Recommendations (kiến nghị)
-"""
-
 from __future__ import annotations
 
 import csv
@@ -249,12 +235,12 @@ def _section_comparison(
                 for e in all_types if type3.get(e,{}).get("f1",0) < type1.get(e,{}).get("f1",0) - 0.001]
 
     improved_str = "\n".join(
-        f"  - `{e}`: {_fmt(b)} → {_fmt(a)} ({_delta_str(b, a)})"
+        f"  - `{e}`: {_fmt(b)} -> {_fmt(a)} ({_delta_str(b, a)})"
         for e, b, a in sorted(improved, key=lambda x: -(x[2]-x[1]))
     ) or "  - (Không có)"
 
     degraded_str = "\n".join(
-        f"  - `{e}`: {_fmt(b)} → {_fmt(a)} ({_delta_str(b, a)})"
+        f"  - `{e}`: {_fmt(b)} -> {_fmt(a)} ({_delta_str(b, a)})"
         for e, b, a in sorted(degraded, key=lambda x: (x[2]-x[1]))
     ) or "  - (Không có)"
 
@@ -379,7 +365,7 @@ def _section_recommendations(
 
 def _footer() -> str:
     return """---
-*Báo cáo được tạo tự động bởi BERT→Qwen Vietnamese NER pipeline.*
+*Báo cáo được tạo tự động bởi BERT->Qwen Vietnamese NER pipeline.*
 """
 
 
@@ -394,7 +380,7 @@ def _count_train_freq(train_path: Optional[str]) -> Dict[str, int]:
     - Span format:     {"entities": [{"label": "PERSON", ...}, ...]}
     - Qwen SFT format: {"output": {"entities": {"PERSON": ["span1", ...], ...}}}
 
-    Returns a dict mapping entity_type → number of entity spans (not examples).
+    Returns a dict mapping entity_type -> number of entity spans (not examples).
     Returns empty dict if train_path is None or file doesn't exist.
     """
     if not train_path or not os.path.exists(train_path):
@@ -741,7 +727,7 @@ def generate_report(
     output_path      : path to write the report markdown
     cfg              : PipelineConfig instance
     normalise_result : NormaliseResult from data_normalize.normalise_and_merge()
-    descriptions     : dict of entity_type → description (defaults to STANDARD_DESCRIPTIONS)
+    descriptions     : dict of entity_type -> description (defaults to STANDARD_DESCRIPTIONS)
 
     Returns
     -------

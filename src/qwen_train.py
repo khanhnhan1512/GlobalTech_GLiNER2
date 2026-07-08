@@ -1,29 +1,3 @@
-"""
-qwen_train.py - QLoRA SFT fine-tuning of Qwen2.5 for Vietnamese NER.
-
-Approach
---------
-Instruction-following / generative NER:
-  Input  : "Extract named entities from the following Vietnamese text.\n
-            Entity types: PERSON, ORGANIZATION, ...\n\nText: <text>"
-  Output : JSON string  [{"text": "<mention>", "label": "<TYPE>"}, ...]
-
-Training uses QLoRA (4-bit NF4 quantization + LoRA adapters) via the
-``trl`` SFTTrainer so the same fine-tune loop works on 8 GB VRAM GPUs
-(RTX 3070) with Qwen2.5-1.5B-Instruct.
-
-Usage
------
-  Typically called by run_pipeline.py.  Can also be run standalone:
-
-      python qwen_train.py \\
-          --train data/train/train_split.jsonl \\
-          --val   data/train/val_split.jsonl \\
-          --model Qwen/Qwen2.5-1.5B-Instruct \\
-          --output output/runs/qwen_v1/qwen_adapter \\
-          --epochs 3
-"""
-
 from __future__ import annotations
 
 import json
@@ -57,7 +31,7 @@ def _build_user_message(
 
 
 def _build_assistant_message(entities: Dict[str, List[str]]) -> str:
-    """Convert {TYPE: [mention, ...]} dict → JSON array string."""
+    """Convert {TYPE: [mention, ...]} dict -> JSON array string."""
     items = []
     for label, mentions in entities.items():
         for mention in mentions:
@@ -560,7 +534,7 @@ def finetune_qwen(
     # The GPU is still free here: the Qwen model is loaded only in section 3.
     n_candidates = cfg.qwen_train_num_candidate_labels or cfg.label_store_top_k
 
-    # Mod 2 - label descriptions. Load the label→description map from the labels
+    # Mod 2 - label descriptions. Load the label->description map from the labels
     # CSV and persist the prompt contract (map + on/off flag) to run_dir so EVERY
     # inference path (qwen_ner, gateway) reproduces the exact trained format.
     from qwen_prompt import load_label_descriptions_csv, save_prompt_artifacts

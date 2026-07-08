@@ -1,6 +1,3 @@
-"""
-data_normalize.py - Load train file, shuffle, and split into train/val.
-"""
 from __future__ import annotations
 
 import json
@@ -58,7 +55,7 @@ def load_and_split(cfg: PipelineConfig) -> Tuple[str, str]:
     _write_jsonl(val_path, val_examples)
 
     logger.info(
-        "Split %d examples → %d train / %d val (ratio=%.2f)",
+        "Split %d examples -> %d train / %d val (ratio=%.2f)",
         len(examples), len(train_examples), len(val_examples), cfg.val_ratio,
     )
     return train_path, val_path

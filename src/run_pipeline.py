@@ -1,24 +1,3 @@
-"""
-run_pipeline.py - BERT→Qwen NER pipeline orchestration.
-
-Pipeline flow (default):
-  Phase 1  : Train/val split
-  Phase 2  : BERT label classifier training (or FAISS/frequency store)
-  Phase 3  : Qwen SFT fine-tuning (QLoRA)
-  Phase 4  : Qwen evaluation on test set → JSON + CSV results
-
-Usage
------
-  # Full pipeline
-  python run_pipeline.py --qwen-only --run-id my_run
-
-  # Evaluate existing adapter only
-  python run_pipeline.py --qwen-eval-only --run-id my_run
-
-  # Generate comparison report from multiple result JSONs
-  python run_pipeline.py --compare path1.json path2.json
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -140,7 +119,7 @@ def run_build_label_store(cfg: PipelineConfig) -> Optional[object]:
             if not train_src or not os.path.exists(train_src):
                 logger.error("--bert-continue-from set but --train-file not found: %s", train_src)
                 return None
-            logger.info("Continuing BERT training from: %s → %s", bert_continue_from, cfg.run_dir)
+            logger.info("Continuing BERT training from: %s -> %s", bert_continue_from, cfg.run_dir)
             with _Timer("Continued BertLabelClassifier fine-tuning"):
                 classifier = BertLabelClassifier.build_continued(
                     train_path=train_src,
@@ -206,14 +185,14 @@ def run_phase_qwen_train(cfg: PipelineConfig, train_path: str, val_path: str) ->
             sampled_train = os.path.join(cfg.run_dir, "train_qwen_sampled.jsonl")
             orig_train = _subsample_file(train_path, sampled_train, cfg.qwen_max_train_samples, cfg.random_seed)
             if orig_train > cfg.qwen_max_train_samples:
-                logger.info("Train: subsampled %d → %d", orig_train, cfg.qwen_max_train_samples)
+                logger.info("Train: subsampled %d -> %d", orig_train, cfg.qwen_max_train_samples)
                 train_path = sampled_train
 
             val_n = max(500, int(cfg.qwen_max_train_samples * cfg.val_ratio))
             sampled_val = os.path.join(cfg.run_dir, "val_qwen_sampled.jsonl")
             orig_val = _subsample_file(val_path, sampled_val, val_n, cfg.random_seed + 1)
             if orig_val > val_n:
-                logger.info("Val: subsampled %d → %d", orig_val, val_n)
+                logger.info("Val: subsampled %d -> %d", orig_val, val_n)
                 val_path = sampled_val
 
         entity_types = extract_labels_from_data(train_path)
@@ -242,7 +221,7 @@ def run_phase_qwen_eval(cfg: PipelineConfig) -> dict:
                 sampled = _random.sample(all_lines, cfg.qwen_eval_max_samples)
                 with open(sampled_eval, "w", encoding="utf-8") as _f:
                     _f.writelines(sampled)
-                logger.info("Eval: subsampled %d → %d", orig_n, cfg.qwen_eval_max_samples)
+                logger.info("Eval: subsampled %d -> %d", orig_n, cfg.qwen_eval_max_samples)
                 eval_data_path = sampled_eval
 
         result = evaluate(
@@ -276,7 +255,7 @@ def run_phase_qwen_eval(cfg: PipelineConfig) -> dict:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="BERT→Qwen Vietnamese NER Pipeline",
+        description="BERT->Qwen Vietnamese NER Pipeline",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("--run-id", default=None, metavar="RUN_ID",

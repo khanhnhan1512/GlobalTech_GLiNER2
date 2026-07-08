@@ -1,26 +1,3 @@
-"""
-label_api.py - API thêm label mới vào open_cross_rich_v3.
-
-User flow:
-  1. POST /labels/check   - gửi danh sách label mới, nhận kết quả so sánh với label hiện có
-  2. POST /labels/generate - gửi các label đã xác nhận muốn thêm (kèm ngôn ngữ),
-                             nhận ước tính thời gian + bắt đầu sinh data ngay
-  3. GET  /jobs/{job_id}  - theo dõi tiến độ sinh data
-
-Auxiliary:
-  GET  /health            - kiểm tra server + danh sách canonical labels
-  GET  /labels/canonical  - danh sách label đang dùng với mô tả
-  POST /labels/estimate   - ước tính thời gian (không có side effect)
-  GET  /jobs              - danh sách tất cả jobs
-
-Run:
-  conda activate ner-pipeline
-  cd /data/ctv-nhan/My_GLiNER2
-  export NO_PROXY=127.0.0.1,localhost,0.0.0.0
-  export no_proxy=127.0.0.1,localhost,0.0.0.0
-  python scripts/label_api.py --port 9000
-"""
-
 from __future__ import annotations
 
 import json
@@ -142,7 +119,7 @@ def _load_label_registry(train_file: str, max_scan_lines: int = 10_000) -> Dict[
 # ---------------------------------------------------------------------------
 
 def _combine_jsonl_files(sources: List[str], out_path: str) -> int:
-    """Concat JSONL files → out_path. Returns total line count."""
+    """Concat JSONL files -> out_path. Returns total line count."""
     total = 0
     with open(out_path, "w", encoding="utf-8") as fout:
         for src in sources:
@@ -210,7 +187,7 @@ def _run_bert_training(job_id: str, gen_files: List[str], best_run_dir: str, new
 
         gen_combined = os.path.join(new_run_dir, "bert_gen_data.jsonl")
         n = _combine_jsonl_files(gen_files, gen_combined)
-        logger.info("[%s] BERT: combined gen data → %d samples → %s", job_id, n, gen_combined)
+        logger.info("[%s] BERT: combined gen data -> %d samples -> %s", job_id, n, gen_combined)
 
         names_path = os.path.join(best_run_dir, "bert_label_names.json")
         labels_before = 0
@@ -233,7 +210,7 @@ def _run_bert_training(job_id: str, gen_files: List[str], best_run_dir: str, new
                 "labels_after": len(classifier),
                 "new_run_dir": new_run_dir,
             })
-        logger.info("[%s] BERT done: %d → %d labels, saved to %s", job_id, labels_before, len(classifier), new_run_dir)
+        logger.info("[%s] BERT done: %d -> %d labels, saved to %s", job_id, labels_before, len(classifier), new_run_dir)
         return True
 
     except Exception as exc:
@@ -244,7 +221,7 @@ def _run_bert_training(job_id: str, gen_files: List[str], best_run_dir: str, new
 
 
 def _run_qwen_training(job_id: str, gen_files: List[str], new_run_dir: str) -> bool:
-    """Combine original train + gen data → fine-tune Qwen. Returns True on success."""
+    """Combine original train + gen data -> fine-tune Qwen. Returns True on success."""
     with _jobs_lock:
         _jobs[job_id]["phases"]["qwen_training"]["status"] = "running"
     try:
@@ -260,7 +237,7 @@ def _run_qwen_training(job_id: str, gen_files: List[str], new_run_dir: str) -> b
             logger.warning("[%s] Qwen: --original-train-file not set - training on gen data only.", job_id)
         sources.extend(f for f in gen_files if os.path.exists(f))
         n_total = _combine_jsonl_files(sources, combined_train)
-        logger.info("[%s] Qwen: combined train → %d samples → %s", job_id, n_total, combined_train)
+        logger.info("[%s] Qwen: combined train -> %d samples -> %s", job_id, n_total, combined_train)
 
         with _jobs_lock:
             _jobs[job_id]["phases"]["qwen_training"]["combined_train_samples"] = n_total
@@ -291,7 +268,7 @@ def _run_qwen_training(job_id: str, gen_files: List[str], new_run_dir: str) -> b
         # new_run_dir (= cfg.run_dir), so finetune_qwen's retriever loads it and mines
         # hard negatives that match the inference label distribution. This matches how
         # the main pipeline trained open_cross_rich_v3 (F1=0.77). Disabling it here would
-        # use random distractors → train/inference mismatch → weaker adapter.
+        # use random distractors -> train/inference mismatch -> weaker adapter.
         cfg.qwen_train_hard_negatives = True
         cfg.qwen_max_train_samples = _QWEN_MAX_SAMPLES
         cfg.qwen_epochs = _QWEN_EPOCHS
@@ -369,7 +346,7 @@ app = FastAPI(
         "API thêm label NER mới vào model open_cross_rich_v3.\n\n"
         "**Flow chuẩn:**\n"
         "1. `POST /labels/check` - xem label mới có tương tự label cũ không\n"
-        "2. `POST /labels/generate` - xác nhận add + chọn ngôn ngữ → nhận ước tính thời gian + bắt đầu sinh data\n"
+        "2. `POST /labels/generate` - xác nhận add + chọn ngôn ngữ -> nhận ước tính thời gian + bắt đầu sinh data\n"
         "3. `GET /jobs/{job_id}` - theo dõi tiến độ"
     ),
     version="1.0.0",
@@ -606,7 +583,7 @@ def generate_labels(req: GenerateRequest):
 
     job = {
         "job_id": job_id,
-        # queued → generating → bert_training → qwen_training → completed | failed
+        # queued -> generating -> bert_training -> qwen_training -> completed | failed
         "status": "queued",
         "labels": [{"name": lbl.name, "language": lbl.language} for lbl in req.labels],
         "num_samples_per_label": req.num_samples,
@@ -735,7 +712,7 @@ def _run_generation(job_id: str, req: GenerateRequest) -> None:
                     "generated": count,
                     "output_file": out_file,
                 })
-            logger.info("[%s] Done: %s → %d samples → %s", job_id, lbl.name, count, out_file)
+            logger.info("[%s] Done: %s -> %d samples -> %s", job_id, lbl.name, count, out_file)
 
         except Exception as exc:
             has_gen_error = True
@@ -794,7 +771,7 @@ def _run_generation(job_id: str, req: GenerateRequest) -> None:
         if os.path.isdir(src_adapter):
             try:
                 shutil.copytree(src_adapter, dst_adapter)
-                logger.info("[%s] Qwen adapter copied: %s → %s", job_id, src_adapter, dst_adapter)
+                logger.info("[%s] Qwen adapter copied: %s -> %s", job_id, src_adapter, dst_adapter)
                 with _jobs_lock:
                     _jobs[job_id]["phases"]["qwen_training"].update({
                         "status": "copied",
@@ -930,7 +907,7 @@ if __name__ == "__main__":
             datefmt="%H:%M:%S",
         ))
         logging.getLogger().addHandler(_fh)
-        logger.info("File logging enabled → %s", _log_path)
+        logger.info("File logging enabled -> %s", _log_path)
 
     # Bypass proxy for local vLLM calls
     os.environ["NO_PROXY"] = os.environ.get("NO_PROXY", "127.0.0.1,localhost,0.0.0.0")

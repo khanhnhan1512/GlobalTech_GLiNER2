@@ -1,11 +1,3 @@
-"""
-label_similarity.py - Check if a new label is similar to existing labels.
-
-Fuzzy scoring: name SequenceMatcher + keyword overlap + description Jaccard.
-A registry {LABEL_NAME: description} must always be provided - typically built
-from the training data via label_api._load_label_registry().
-"""
-
 from __future__ import annotations
 
 import re

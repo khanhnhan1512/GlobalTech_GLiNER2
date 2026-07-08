@@ -1,40 +1,3 @@
-"""
-label_store.py - Label stores for open-label NER retrieval.
-
-Two strategies are provided:
-
-1. LabelVectorStore (strategy='faiss')
-   Embeds labels with a sentence-transformer + FAISS index.
-   Retrieves a different top-K per text at inference time.
-   Recall@20 ~4-5% on Vietnamese text (cross-modal semantic gap).
-
-2. FrequencyLabelSelector (strategy='frequency')
-   Counts label occurrences in training data; returns the same top-K
-   most-frequent labels for every example.
-   Recall@100 ~80% - dramatically better than FAISS for this task.
-   No GPU, no embeddings, sub-millisecond inference overhead.
-
-Usage
------
-    # FAISS strategy (original)
-    store = LabelVectorStore.build(
-        labels_csv="data/train/labels_dictionary_4k.csv",
-        save_dir="output/runs/my_run",
-    )
-    store = LabelVectorStore.load("output/runs/my_run")
-
-    # Frequency strategy (recommended)
-    sel = FrequencyLabelSelector.build(
-        train_path="data/train/train_open_10k.jsonl",
-        save_dir="output/runs/my_run",
-    )
-    sel = FrequencyLabelSelector.load("output/runs/my_run")
-
-    # Both expose the same retrieve_batch() interface:
-    per_example = store.retrieve_batch(texts, top_k=20)
-    per_example = sel.retrieve_batch(texts, top_k=100)
-"""
-
 from __future__ import annotations
 
 import csv
@@ -385,7 +348,7 @@ class FrequencyLabelSelector:
         out_path = os.path.join(save_dir, _FREQ_FILE)
         with open(out_path, "w", encoding="utf-8") as f:
             json.dump({"labels_by_freq": self._labels}, f, ensure_ascii=False)
-        logger.info("FrequencyLabelSelector saved: %d labels → %s", len(self._labels), out_path)
+        logger.info("FrequencyLabelSelector saved: %d labels -> %s", len(self._labels), out_path)
 
     @classmethod
     def load(cls, save_dir: str) -> "FrequencyLabelSelector":

@@ -1,7 +1,3 @@
-"""
-model_factory.py - Model loading for the BERT→Qwen NER pipeline.
-"""
-
 from __future__ import annotations
 
 import logging

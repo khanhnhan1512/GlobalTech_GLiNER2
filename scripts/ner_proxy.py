@@ -39,7 +39,7 @@ MAX_TOKENS = int(os.getenv("NER_PROXY_MAX_TOKENS", "256"))
 # SFT'd model, which leaks off-spec labels and risks non-terminating draws.
 FORCE_GREEDY = os.getenv("NER_PROXY_FORCE_GREEDY", "1") == "1"
 # Drop entities whose label is not in the caller's requested "Entity types".
-# Enforces the request contract (e.g. asked PERSON,ORGANIZATION → no LOCATION).
+# Enforces the request contract (e.g. asked PERSON,ORGANIZATION -> no LOCATION).
 FILTER_LABELS = os.getenv("NER_PROXY_FILTER_LABELS", "1") == "1"
 
 logging.basicConfig(
@@ -139,7 +139,7 @@ _FENCE_CLOSE = re.compile(r"\s*```$")
 
 
 def _parse_entities(raw: str) -> List[Dict[str, str]]:
-    """Parse assistant content → list of {text, label}. Tolerant to markdown fence."""
+    """Parse assistant content -> list of {text, label}. Tolerant to markdown fence."""
     s = (raw or "").strip()
     s = _FENCE_OPEN.sub("", s)
     s = _FENCE_CLOSE.sub("", s).strip()
@@ -165,9 +165,9 @@ async def _call_upstream_one(
     """Forward 1 request to upstream vLLM; return parsed JSON response.
 
     Logs per-sentence elapsed + finish_reason so a hang can be pinpointed:
-      - finish_reason="length" → generation hit the max_tokens cap (bounded but
+      - finish_reason="length" -> generation hit the max_tokens cap (bounded but
         slow); raise the cap or it's genuine output.
-      - a timeout with NO finish_reason → upstream produced no response at all,
+      - a timeout with NO finish_reason -> upstream produced no response at all,
         i.e. a server-side stall (vLLM scheduler / LoRA throughput collapse).
     """
     async with sem:
@@ -236,7 +236,7 @@ def _merge_responses(
     model_name: str,
     allowed_labels: Optional[set] = None,
 ) -> Dict[str, Any]:
-    """Combine N upstream responses → 1 ChatCompletion response.
+    """Combine N upstream responses -> 1 ChatCompletion response.
 
     - content: dedupe (text, label) preserving first-seen order, re-serialise as JSON array.
     - usage:   sum prompt_tokens + completion_tokens across sub-responses.
@@ -314,7 +314,7 @@ async def chat_completions(request: Request) -> Response:
     try:
         body = await request.json()
     except Exception:
-        # Not valid JSON → pure pass-through (let upstream return its own error).
+        # Not valid JSON -> pure pass-through (let upstream return its own error).
         return await _pure_proxy(request)
 
     messages = body.get("messages")
@@ -377,7 +377,7 @@ async def chat_completions(request: Request) -> Response:
             len(failed_excs), len(sub_responses),
             type(first).__name__, first,
         )
-        # sub_responses preserves input order → index maps to sentences[i].
+        # sub_responses preserves input order -> index maps to sentences[i].
         for i, r in enumerate(sub_responses):
             if isinstance(r, BaseException):
                 logger.warning(
@@ -474,7 +474,7 @@ if __name__ == "__main__":
         with httpx.Client(trust_env=False, timeout=5.0) as c:
             r = c.get(f"{UPSTREAM}/v1/models")
             if r.status_code == 200:
-                logger.info("Upstream OK: %s/v1/models → 200", UPSTREAM)
+                logger.info("Upstream OK: %s/v1/models -> 200", UPSTREAM)
             else:
                 logger.warning("Upstream returned HTTP %d at %s/v1/models", r.status_code, UPSTREAM)
     except Exception as exc:

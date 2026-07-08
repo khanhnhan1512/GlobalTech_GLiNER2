@@ -1,17 +1,3 @@
-"""
-evaluate.py - Multi-threshold Precision / Recall / F1 evaluation for NER backends.
-
-Design decisions
-----------------
-- Gold entities are loaded from the JSONL "output.entities" field.
-- Predicted entities come from backend.batch_extract_entities().
-- Matching is EXACT SPAN (case-insensitive text + exact entity_type).
-- A grid of thresholds is swept; the threshold that maximises micro-F1 is
-  reported as the "best" threshold alongside per-entity-type breakdown.
-- Negative examples (empty gold entities) are included.
-- Results are serialised to JSON for later report generation.
-"""
-
 from __future__ import annotations
 
 import json
