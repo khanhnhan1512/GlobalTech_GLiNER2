@@ -17,6 +17,7 @@
 \usepackage{xcolor}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta, positioning}
+\usepackage{float}
 \usepackage{listings}
 \lstset{
     basicstyle=\ttfamily\small,
@@ -24,6 +25,7 @@
     columns=fullflexible,
     frame=single,
     breakatwhitespace=false,
+    escapeinside={(*@}{@*)},
 }
 
 % --- Formatting ---
@@ -46,7 +48,7 @@
 \maketitle
 
 \begin{abstract}
-Báo cáo này trình bày hệ thống NER mở nhãn, đa ngôn ngữ (Việt -- Trung) theo kiến trúc hai giai đoạn: BERT Label Router chọn top-$K$ nhãn ứng viên cho từng văn bản, sau đó Qwen2.5-1.5B-Instruct tinh chỉnh QLoRA sinh thực thể theo tập nhãn đó. Thiết kế này cho phép mở rộng tới hàng nghìn nhãn mà không cần nhồi toàn bộ danh sách vào ngữ cảnh mỗi lượt suy luận. Trên tập 41 nhãn (313{,}913 mẫu huấn luyện; 55{,}397 mẫu kiểm thử), cấu hình tốt nhất~(\texttt{open\_cross\_rich\_v3}) đạt Micro~F1 $= 0.7701$.
+Báo cáo này trình bày hệ thống NER mở nhãn, đa ngôn ngữ (Việt -- Trung) theo kiến trúc hai giai đoạn: BERT Label Router chọn top-$K$ nhãn ứng viên cho từng văn bản, sau đó Qwen2.5-1.5B-Instruct tinh chỉnh QLoRA sinh thực thể theo tập nhãn đó. Thiết kế này cho phép mở rộng tới hàng nghìn nhãn mà không cần nhồi toàn bộ danh sách vào ngữ cảnh mỗi lượt suy luận. Hệ thống được huấn luyện và đánh giá trên tập 41 nhãn (313{,}913 mẫu huấn luyện; 55{,}397 mẫu kiểm thử), với cấu hình tốt nhất~(\texttt{open\_cross\_rich\_v3}) đạt Micro~F1 $= 0.7701$.
 \end{abstract}
 
 \tableofcontents
@@ -54,10 +56,6 @@ Báo cáo này trình bày hệ thống NER mở nhãn, đa ngôn ngữ (Việt 
 
 \section{Giới thiệu}
 \label{sec:intro}
-
-Bài toán Nhận dạng Thực thể có tên (NER) truyền thống thường giả định một tập nhãn (label set) cố định và nhỏ, được xác định trước khi huấn luyện (ví dụ: PER, ORG, LOC). Trong thực tế vận hành, tập thực thể cần trích xuất là \textbf{mở (open-label)} và liên tục mở rộng theo yêu cầu nghiệp vụ -- hiện tại hệ thống đã hỗ trợ 41 nhãn trên dữ liệu song ngữ Việt -- Trung (xem Bảng~\ref{tab:eda}), với định hướng mở rộng lên tới khoảng 1,000 nhãn.
-
-Thách thức kỹ thuật chính của bài toán open-label ở quy mô lớn là: các mô hình ngôn ngữ lớn (LLM) chỉ có thể trích xuất chính xác nếu được cung cấp danh sách nhãn (và mô tả) ngay trong prompt, nhưng độ dài ngữ cảnh (context length) và chi phí suy luận không cho phép nhồi hàng trăm đến hàng nghìn nhãn vào mỗi lượt gọi. Đây chính là động cơ cho kiến trúc \textbf{hai giai đoạn (two-stage)} được trình bày trong báo cáo này: một mô hình định tuyến nhẹ (BERT) rút gọn không gian nhãn xuống còn top-K ứng viên khả dĩ nhất cho từng văn bản cụ thể, trước khi một mô hình sinh (Qwen2.5) thực hiện trích xuất trên tập nhãn đã được rút gọn đó.
 
 Phạm vi trình bày của báo cáo bao gồm:
 \begin{itemize}
@@ -81,7 +79,7 @@ Hình~\ref{fig:architecture} minh hoạ luồng xử lý tổng quan: văn bản
     arr/.style={-{Latex[length=2.5mm]}, thick}
 ]
 \node[box] (input) {Văn bản đầu vào (tiếng Việt / tiếng Trung)};
-\node[box, below=of input] (bert) {\textbf{Stage 1 — BERT Label Router}\\ XLM-RoBERTa-base, phân loại đa nhãn, chọn top-K nhãn (mặc định K=15, Recall@15 khoảng 85--90\%)};
+\node[box, below=of input] (bert) {\textbf{Stage 1 — BERT Label Router}\\ XLM-RoBERTa-base, phân loại đa nhãn, chọn top-K nhãn (mặc định K=15)};
 \node[box, below=of bert] (qwen) {\textbf{Stage 2 — Qwen2.5-1.5B-Instruct + QLoRA}\\ Lượng tử hoá 4-bit NF4, LoRA rank=16 / alpha=32; prompt gồm top-K nhãn (kèm mô tả) + văn bản gốc};
 \node[box, below=of qwen] (output) {Đầu ra JSON: mảng các đối tượng \{text, label\}};
 \draw[arr] (input) -- (bert);
@@ -95,77 +93,51 @@ Hình~\ref{fig:architecture} minh hoạ luồng xử lý tổng quan: văn bản
 \subsection{Stage 1 --- BERT Label Router}
 \label{subsec:bert}
 
-Bộ định tuyến nhãn sử dụng \texttt{xlm-roberta-base} (278M tham số) làm encoder nền, huấn luyện như một bộ phân loại đa nhãn (multi-label classification): một lớp \texttt{Linear} chiếu embedding \texttt{[CLS]} ra $N$ logit độc lập, huấn luyện bằng \texttt{BCEWithLogitsLoss} (không phải \texttt{softmax}), cho phép một văn bản ứng với nhiều nhãn đồng thời. Tại thời điểm suy luận, hàm \texttt{retrieve\_batch()} chọn ra top-K nhãn có logit cao nhất cho mỗi văn bản (mặc định K=15).
-
-Hệ thống hỗ trợ 3 chiến lược lựa chọn nhãn (tham số \texttt{label\_strategy}), so sánh tại Bảng~\ref{tab:strategies}:
-
-\begin{table}[htb!]
-\centering
-\caption{So sánh 3 chiến lược lựa chọn nhãn (\texttt{label\_strategy})}
-\label{tab:strategies}
-\begin{tabular}{l p{7.5cm} l}
-\toprule
-\textbf{Chiến lược} & \textbf{Mô tả} & \textbf{Recall (xấp xỉ)} \\
-\midrule
-\texttt{faiss} & Truy vấn ngữ nghĩa (semantic retrieval) qua FAISS, theo từng văn bản & Recall@20 khoảng 4--5\% \\
-\texttt{frequency} & Top-K nhãn tần suất cao nhất (tĩnh, không phụ thuộc văn bản) & Recall@100 khoảng 80\% \\
-\texttt{bert} & Bộ phân loại đa nhãn XLM-RoBERTa (dùng cho \texttt{open\_cross\_rich\_v3}) & Recall@15 khoảng 85--90\% \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-Chiến lược \texttt{bert} đạt Recall cao nhất trong ba chiến lược và được dùng cho cấu hình tốt nhất hiện tại (\texttt{open\_cross\_rich\_v3}).
+Bộ định tuyến nhãn sử dụng \texttt{xlm-roberta-base} (278M tham số) làm encoder nền, huấn luyện như một bộ phân loại đa nhãn (multi-label classification): một lớp \texttt{Linear} chiếu embedding \texttt{[CLS]} ra $N$ logit độc lập, huấn luyện bằng \texttt{BCEWithLogitsLoss}, cho phép một văn bản ứng với nhiều nhãn đồng thời. Tại thời điểm suy luận, hàm \texttt{retrieve\_batch()} chọn ra top-K nhãn có logit cao nhất cho mỗi văn bản (mặc định K=15).
 
 \subsection{Stage 2 --- Qwen2.5-1.5B-Instruct + QLoRA}
 \label{subsec:qwen}
 
 Mô hình sinh sử dụng \texttt{Qwen/Qwen2.5-1.5B-Instruct} làm nền, tinh chỉnh bằng QLoRA (chi tiết cấu hình tại Mục~\ref{sec:training}). Đầu vào của Qwen là văn bản gốc cùng danh sách top-K nhãn (và mô tả ngữ nghĩa nếu bật) do Stage 1 cung cấp; đầu ra là một mảng JSON các đối tượng \texttt{\{"text": ..., "label": ...\}} tương ứng các thực thể được nhận dạng.
 
-\subsubsection{Prompt Contract --- \texttt{qwen\_prompt.py}}
-\label{subsec:prompt-contract}
-
-Toàn bộ logic dựng prompt (lúc huấn luyện, đánh giá, và phục vụ suy luận) được hợp nhất về một nguồn duy nhất: \texttt{src/qwen\_prompt.py}, thay thế 4 bản cài đặt trùng lặp trước đây rải rác ở các script huấn luyện, đánh giá, gateway và proxy. Việc hợp nhất này đảm bảo prompt dùng lúc suy luận luôn khớp tuyệt đối với prompt dùng lúc huấn luyện -- chi tiết cơ chế ``prompt contract'' được trình bày ở Mục~\ref{sec:prompt-data}.
-
 \section{Thiết kế Prompt và Dữ liệu}
 \label{sec:prompt-data}
 
 \subsection{Cấu trúc Prompt}
 
-Prompt gửi tới Qwen gồm hai phần: một \emph{system prompt} cố định yêu cầu mô hình chỉ trả về một mảng JSON hợp lệ gồm các cặp \texttt{\{text, label\}} (nhãn viết hoa, trả về \texttt{[]} nếu không có thực thể), và một \emph{user message} do hàm \texttt{build\_user\_message()} dựng động, gồm danh sách loại thực thể cần tìm và văn bản cần trích xuất.
+Prompt gửi tới Qwen gồm hai phần: một \emph{system prompt} cố định yêu cầu mô hình chỉ trả về một mảng JSON hợp lệ gồm các cặp \texttt{\{text, label\}}, nhãn phải viết hoa, trả về \texttt{[]} nếu không có thực thể, và một \emph{user message} do hàm \texttt{build\_user\_message()} dựng động, gồm danh sách loại thực thể cần tìm và văn bản cần trích xuất.
 
 Hàm này hỗ trợ hai chế độ, điều khiển bởi tham số \texttt{use\_descriptions}:
 \begin{itemize}
     \item \textbf{Names-only} (\texttt{use\_descriptions=False}): chỉ liệt kê tên nhãn, ví dụ ``Entity types: COUNTRY, BRAND, EVENT\_DATE''.
-    \item \textbf{Có mô tả} (\texttt{use\_descriptions=True}): mỗi nhãn kèm mô tả ngữ nghĩa, ví dụ ``- COUNTRY: Tên quốc gia...''. Đây là chế độ dùng cho cấu hình tốt nhất \texttt{open\_cross\_rich\_v3} (xem Kết luận~1 tại Mục~\ref{sec:conclusion}).
+    \item \textbf{Có mô tả} (\texttt{use\_descriptions=True}): mỗi nhãn kèm mô tả ngữ nghĩa, ví dụ ``- COUNTRY: Tên quốc gia...''.
 \end{itemize}
 
-Nguồn mô tả nhãn được ưu tiên theo thứ tự: (1) file CSV \texttt{labels\_csv\_path} nếu được cấu hình, (2) trường \texttt{entity\_descriptions} có sẵn trong chính dữ liệu huấn luyện JSONL nếu không có CSV, (3) nếu một nhãn cụ thể không có mô tả ở cả hai nguồn, hệ thống bỏ qua phần mô tả cho riêng nhãn đó (dùng lại tên nhãn trần) thay vì để trống hay chèn placeholder chung chung.
+Nguồn mô tả nhãn được ưu tiên theo thứ tự: (1) file CSV \texttt{labels\_csv\_path} nếu được cấu hình, (2) trường \texttt{entity\_descriptions} có sẵn trong chính dữ liệu huấn luyện JSONL nếu không có CSV, (3) nếu một nhãn cụ thể không có mô tả ở cả hai nguồn, hệ thống bỏ qua phần mô tả cho riêng nhãn đó và dùng lại tên nhãn để thay thế.
 
 \subsubsection{Prompt Contract}
 
-Ở mỗi lần huấn luyện, hệ thống ghi lại chính xác cấu hình prompt đã dùng vào hai file trong thư mục run: \texttt{qwen\_prompt\_config.json} (cờ \texttt{use\_label\_descriptions}) và \texttt{qwen\_label\_descriptions.json} (bản đồ nhãn $\to$ mô tả đầy đủ). Việc lưu ``hợp đồng prompt'' này -- kể cả với chế độ names-only -- đảm bảo mọi đường suy luận sau này (API, gateway, batch evaluation) tái tạo được chính xác prompt đã dùng lúc huấn luyện, tránh lệch pha (train/inference mismatch) vốn là lỗi phổ biến khi logic dựng prompt bị trùng lặp ở nhiều nơi.
+Ở mỗi lần huấn luyện, hệ thống ghi lại chính xác cấu hình prompt đã dùng vào hai file trong thư mục run: \texttt{qwen\_prompt\_config.json} (cờ \texttt{use\_label\_descriptions}) và \texttt{qwen\_label\_descriptions.json} (bản đồ nhãn $\to$ mô tả đầy đủ). Việc này đảm bảo mọi đường suy luận sau này (API, gateway, batch evaluation) tái tạo được chính xác prompt đã dùng lúc huấn luyện, tránh bị lệch pha (train/inference mismatch).
 
 \subsection{Hard Negatives và Negative Sampling khi Huấn luyện}
 
-Với mỗi mẫu huấn luyện, danh sách nhãn ứng viên đưa vào prompt không chỉ gồm (các) nhãn đúng (oracle positive) mà còn được bổ sung các nhãn ``gây nhiễu'' (hard negatives) -- lấy từ chính bộ định tuyến (BERT/FAISS) dùng lúc suy luận, thay vì chọn ngẫu nhiên -- để mô hình học phân biệt nhãn đúng giữa các ứng viên dễ gây nhầm lẫn. Nếu bộ định tuyến không cung cấp đủ số lượng, phần còn thiếu được lấp bằng nhãn ngẫu nhiên. Tổng số nhãn ứng viên trong prompt là một số tuyệt đối (mặc định 20, tham số \texttt{label\_store\_top\_k}), không phải một tỷ lệ phần trăm cố định; cơ chế hard-negative này có thể tắt để so sánh (ablation) qua tham số \texttt{qwen\_train\_hard\_negatives} (mặc định bật).
-
-\emph{Lưu ý:} cơ chế trên là cơ chế chung áp dụng cho pipeline 41-nhãn (Việt -- Trung) hiện tại. Kỹ thuật ``bổ sung 50\% mẫu tiêu cực'' nêu ở Kết luận~2 (Mục~\ref{sec:conclusion}) là kết quả riêng của thực nghiệm \texttt{open\_1k\_ne} trên tập 1,000 nhãn tiếng Việt, nằm ngoài phạm vi rà soát mã nguồn của báo cáo này.
+Với mỗi mẫu huấn luyện, danh sách nhãn ứng viên đưa vào prompt không chỉ gồm (các) nhãn đúng (oracle positive) mà còn được bổ sung các nhãn ``gây nhiễu'' (hard negatives) -- lấy từ chính bộ định tuyến (BERT) dùng lúc suy luận, thay vì chọn ngẫu nhiên -- để mô hình học phân biệt nhãn đúng giữa các ứng viên dễ gây nhầm lẫn. Nếu bộ định tuyến không cung cấp đủ số lượng, phần còn thiếu được lấp bằng nhãn ngẫu nhiên. Tổng số nhãn ứng viên trong prompt mặc định là 20 (tham số \texttt{label\_store\_top\_k}).
 
 \subsection{Định dạng Dữ liệu Huấn luyện (JSONL)}
 
-Mỗi dòng dữ liệu huấn luyện là một bản ghi JSON với hai trường \texttt{input} (văn bản gốc) và \texttt{output} (gồm \texttt{entities}: ánh xạ nhãn $\to$ danh sách cụm từ thực thể, và \url{entity_descriptions}: ánh xạ nhãn $\to$ mô tả). Ví dụ trích nguyên văn từ tập huấn luyện thực tế:
+Mỗi dòng dữ liệu huấn luyện là một bản ghi JSON với hai trường \texttt{input} (văn bản gốc) và \texttt{output} (gồm \texttt{entities} và \texttt{entity\_descriptions}). Ví dụ
 
 \begin{lstlisting}
 {
-  "input": "Vào tháng 5 cùng năm, ...",
+  "input": "(*@\texttt{Vào tháng 5 cùng năm, ...}@*)",
   "output": {
     "entities": {
-      "DECADES": ["tháng 5"],
+      "DECADES": ["(*@\texttt{tháng 5}@*)"],
       "DISPLACED PEOPLE": ["Guo Jian"]
     },
     "entity_descriptions": {
-      "DECADES": "Thập kỷ, giai đoạn kéo dài 10 năm (Decade, 10-year period)",
-      "DISPLACED PEOPLE": "Người tị nạn, người mất nhà cửa, người di cư do chiến tranh hoặc thiên tai (Displaced People, Refugees)"
+      "DECADES": "(*@\texttt{Thập kỷ, giai đoạn kéo dài 10 năm (Decade, 10-year period)}@*)",
+      "DISPLACED PEOPLE": "(*@\texttt{Người tị nạn, người mất nhà cửa, người di cư do chiến tranh hoặc thiên tai}@*)"
     }
   }
 }
@@ -184,9 +156,9 @@ Toàn bộ pipeline huấn luyện/đánh giá (\texttt{src/run\_pipeline.py}) �
     \item \textbf{Phase 4} --- Đánh giá adapter Qwen đã huấn luyện trên tập test, xuất kết quả JSON + CSV.
 \end{enumerate}
 
-Bảng~\ref{tab:phase-timing} tổng hợp thời gian đo thực tế từ run \texttt{open\_cross\_rich\_v3} (xem quy mô dữ liệu tại Bảng~\ref{tab:eda}):
+Bảng~\ref{tab:phase-timing} tổng hợp thời gian đo thực tế từ run \texttt{open\_cross\_rich\_v3}:
 
-\begin{table}[htb!]
+\begin{table}[H]
 \centering
 \caption{Thời gian từng giai đoạn huấn luyện, đo từ run \texttt{open\_cross\_rich\_v3}}
 \label{tab:phase-timing}
@@ -206,7 +178,7 @@ Phase 4 & Đánh giá Qwen trên tập test & khoảng 14 giờ (55k mẫu, kho�
 
 Qwen2.5-1.5B-Instruct được lượng tử hoá 4-bit theo định dạng NF4 (\texttt{BitsAndBytesConfig}, có double-quantization), với compute dtype là \texttt{bfloat16} trên GPU Ampere trở lên (ngược lại dùng \texttt{float16}). Cấu hình LoRA áp dụng trên 7 lớp chiếu (projection): \texttt{q\_proj, k\_proj, v\_proj, o\_proj, gate\_proj, up\_proj, down\_proj}, với rank $r=16$, $\alpha=32$, dropout 0.05.
 
-Các siêu tham số huấn luyện chính: 3 epoch, batch size 2/thiết bị, gradient accumulation 4 bước (batch hiệu dụng = 8), learning rate 2e-4, độ dài chuỗi tối đa 512 token, lịch học \texttt{cosine} với warmup ratio 0.1, \texttt{max\_grad\_norm}=1.0, chọn checkpoint tốt nhất theo \texttt{eval\_loss} sau mỗi epoch. Optimizer sử dụng là AdamW (mặc định \texttt{adamw\_torch} của HuggingFace Trainer, không được cấu hình riêng trong pipeline).
+Các siêu tham số huấn luyện chính: 3 epoch, batch size 2/thiết bị, gradient accumulation 4 bước (batch hiệu dụng = 8), learning rate 2e-4, độ dài chuỗi tối đa 512 token, \texttt{max\_grad\_norm}=1.0, chọn checkpoint tốt nhất theo \texttt{eval\_loss} sau mỗi epoch. Optimizer sử dụng là AdamW.
 
 \subsection{Grad-Guard: Bảo vệ khỏi Gradient NaN/Inf}
 
@@ -214,7 +186,7 @@ Khi huấn luyện ở chế độ \texttt{bfloat16} (không có gradient scaler
 
 \subsection{Run ID và Cấu trúc Output}
 
-Mỗi lần chạy pipeline được định danh bởi một \texttt{run\_id} (mặc định tự sinh dạng \url{run_YYYYMMDD_HHMM}, hoặc chỉ định qua \texttt{--run-id}), tương ứng một thư mục output riêng biệt \url{output/runs/<run_id>/}, hoàn toàn độc lập với các run khác. Trong thư mục này, hệ thống lưu lại các ``hợp đồng'' cần thiết để tái lập chính xác cách mô hình được huấn luyện: file cấu hình/mô tả nhãn của prompt (\texttt{qwen\_prompt\_config.json}, \texttt{qwen\_label\_descriptions.json}) và danh sách nhãn BERT (\texttt{bert\_label\_names.json}). Tuy nhiên, toàn bộ đối tượng cấu hình (\texttt{PipelineConfig}) không được lưu thành một file snapshot đầy đủ cho từng run; \texttt{src/config.py} đóng vai trò ``nguồn sự thật'' (source of truth) ở mức mã nguồn -- là module Python trung tâm mà mọi thành phần khác import từ đó -- chứ không phải một artifact được serialize ra đĩa cho mỗi run.
+Mỗi lần chạy pipeline được định danh bởi một \texttt{run\_id} (mặc định tự sinh dạng \url{run_YYYYMMDD_HHMM}, hoặc chỉ định qua \texttt{--run-id}), tương ứng một thư mục output riêng biệt \url{output/runs/<run_id>/}, hoàn toàn độc lập với các run khác.
 
 \section{Cách Chạy Pipeline (Usage)}
 \label{sec:usage}
@@ -230,8 +202,7 @@ Mỗi lần chạy pipeline được định danh bởi một \texttt{run\_id} (
     \item \texttt{--qwen-eval-only} --- chỉ đánh giá adapter đã có sẵn (yêu cầu \texttt{--run-id}).
     \item \texttt{--qwen-epochs}, \texttt{--qwen-lr}, \texttt{--qwen-seq-len} --- ghi đè siêu tham số huấn luyện.
     \item \texttt{--qwen-max-samples} --- giới hạn (subsample) số mẫu huấn luyện Qwen.
-    \item \texttt{--qwen-no-hard-negatives}, \texttt{--qwen-no-label-descriptions} --- tắt các kỹ thuật ablation tương ứng (Mục~\ref{sec:prompt-data}).
-    \item \texttt{--label-strategy \{faiss,frequency,bert\}} --- chọn chiến lược định tuyến nhãn (Mục~\ref{subsec:bert}).
+    \item \texttt{--qwen-no-hard-negatives}, \texttt{--qwen-no-label-descriptions} --- tắt các kỹ thuật ablation study tương ứng đã nêu ở Mục~\ref{sec:prompt-data}.
     \item \texttt{--bert-continue-from} --- huấn luyện tiếp BERT từ một run có sẵn.
     \item \texttt{--compare} --- sinh báo cáo so sánh nhiều run.
 \end{itemize}
@@ -242,38 +213,46 @@ Mỗi lần chạy pipeline được định danh bởi một \texttt{run\_id} (
     \item \texttt{train\_merged.jsonl}, \texttt{normalize\_audit.jsonl} --- dữ liệu huấn luyện đã gộp/chuẩn hoá và log kiểm tra.
     \item \texttt{bert\_label\_classifier/}, \texttt{bert\_label\_names.json} --- trọng số và danh sách nhãn của BERT Label Router.
     \item \texttt{qwen\_adapter/best/} --- adapter LoRA tốt nhất của Qwen sau huấn luyện.
-    \item \texttt{qwen\_prompt\_config.json}, \texttt{qwen\_label\_descriptions.json} --- ``hợp đồng prompt'' (Mục~\ref{sec:prompt-data}).
-    \item \texttt{phase\_qwen\_results.json}, \texttt{phase\_qwen\_results.csv} --- kết quả đánh giá (Phase 4).
+    \item \texttt{qwen\_prompt\_config.json}, \texttt{qwen\_label\_descriptions.json}
+    \item \texttt{phase\_qwen\_results.json}, \texttt{phase\_qwen\_results.csv} --- kết quả đánh giá.
     \item \texttt{comparison\_report.md} --- báo cáo so sánh khi chạy với \texttt{--compare}.
 \end{itemize}
 
-\subsection{Hạ tầng Phục vụ (Serving)}
+\subsection{Serving API}
 
-Khi phục vụ suy luận thực tế, ba tiến trình phối hợp theo chuỗi minh hoạ ở Hình~\ref{fig:serving}: \texttt{scripts/ner\_gateway.py} là điểm vào duy nhất cho người dùng cuối (mặc định cổng 18003) -- nó gọi trực tiếp (in-process) BERT Label Router để lấy top-K nhãn, dựng prompt tương ứng, rồi chuyển tiếp qua HTTP tới \texttt{ner\_proxy} (cổng 18002), tầng trung gian gọi tới máy chủ suy luận Qwen chạy trên vLLM (cổng 18001).
+Khi phục vụ suy luận thực tế, ba tiến trình phối hợp theo chuỗi minh hoạ ở Hình~\ref{fig:serving}, mỗi tiến trình đảm nhận một vai trò riêng biệt:
+
+\begin{itemize}
+    \item \textbf{\texttt{ner\_gateway.py} (cổng 18003).} Nhận văn bản thô từ client, gọi BertLabelClassifier đã train để chọn top-K nhãn ứng viên trên \emph{toàn bộ đoạn văn}, sau đó gọi \texttt{build\_user\_message()} để dựng prompt đầy đủ và chuyển tiếp qua HTTP tới \texttt{ner\_proxy}.
+
+    \item \textbf{\texttt{ner\_proxy} (cổng 18002) --- Tách câu, xử lí song song và gộp kết quả.} Nhận request dạng OpenAI chat completions, parse ra khối \texttt{Entity types:} và phần \texttt{Text:}, rồi tách văn bản thành từng câu. Với mỗi câu, proxy tái tạo một sub-request độc lập. Các sub-request được gửi song song tới vLLM. Sau khi nhận đủ kết quả, proxy gộp các entity từ tất cả câu lại, loại trùng lặp theo cặp \texttt{(text, label)}, rồi trả về một response duy nhất. Văn bản chỉ có một câu thì pass-through thẳng tới vLLM, không qua bước này.
+
+    \item \textbf{vLLM (cổng 18001) --- Suy luận Qwen.} Serve \texttt{Qwen/Qwen2.5-1.5B-Instruct} cùng LoRA adapter của run được host.
+\end{itemize}
 
 \begin{figure}[htb!]
 \centering
 \begin{tikzpicture}[
     node distance=1.2cm,
-    box2/.style={draw, rounded corners, align=center, minimum height=1cm, minimum width=3.6cm, fill=green!6, font=\small},
+    box2/.style={draw, rounded corners, align=center, minimum height=1.2cm, minimum width=4cm, fill=green!6, font=\small},
     arr/.style={-{Latex[length=2.5mm]}, thick}
 ]
-\node[box2] (gw) {\texttt{ner\_gateway.py}\\ cổng 18003};
-\node[box2, right=of gw] (px) {\texttt{ner\_proxy}\\ cổng 18002};
-\node[box2, right=of px] (vllm) {vLLM server\\ cổng 18001};
+\node[box2] (gw) {\texttt{ner\_gateway.py}\\ cổng 18003\\ \scriptsize BERT + prompt};
+\node[box2, right=of gw] (px) {\texttt{ner\_proxy}\\ cổng 18002\\ \scriptsize split + fan-out + merge};
+\node[box2, right=of px] (vllm) {vLLM server\\ cổng 18001\\ \scriptsize Qwen + LoRA};
 \draw[arr] (gw) -- node[above, font=\scriptsize]{HTTP} (px);
-\draw[arr] (px) -- node[above, font=\scriptsize]{HTTP} (vllm);
+\draw[arr] (px) -- node[above, font=\scriptsize]{HTTP $\times N$} (vllm);
 \end{tikzpicture}
-\caption{Chuỗi tiến trình phục vụ suy luận: \texttt{ner\_gateway.py} là điểm vào duy nhất, gọi BERT Label Router trực tiếp (in-process) rồi chuyển tiếp prompt qua HTTP tới \texttt{ner\_proxy}, sau đó tới máy chủ vLLM.}
+\caption{Chuỗi tiến trình phục vụ suy luận: \texttt{ner\_gateway} chạy BERT trên toàn đoạn văn và dựng prompt; \texttt{ner\_proxy} tách câu và xử lí song song N sub-request tới vLLM, mỗi câu dùng chung bộ nhãn từ bước BERT; vLLM trả về kết quả từng câu để proxy gộp lại.}
 \label{fig:serving}
 \end{figure}
 
 \subsection{Model Tốt nhất Hiện tại: Nơi Host và Cách Sử dụng}
 \label{sec:hosting}
 
-Cấu hình tốt nhất hiện tại, \texttt{open\_cross\_rich\_v3}, được tự-host (self-hosted) trên máy chủ HPC nội bộ của công ty theo đúng chuỗi 3 tiến trình ở Hình~\ref{fig:serving} -- đây là dịch vụ nội bộ, \textbf{không phải} endpoint cloud công khai. Máy chủ chỉ bind trên \texttt{localhost}, do đó client gọi API phải chạy trên cùng node (hoặc qua SSH tunnel/port-forward) và cần bỏ qua proxy nội bộ của công ty qua biến môi trường \texttt{no\_proxy}/\texttt{NO\_PROXY}.
+Cấu hình tốt nhất hiện tại, \texttt{open\_cross\_rich\_v3}, được self-hosted trên server của công ty theo đúng chuỗi 3 tiến trình ở Hình~\ref{fig:serving}.
 
-\paragraph{Cài đặt môi trường.} Yêu cầu: Python 3.8+, PyTorch 2.x có CUDA, GPU $\geq$ 8GB VRAM. Có \textbf{hai môi trường tách biệt}: môi trường chính \texttt{ner-pipeline} (dùng chung cho huấn luyện/đánh giá, \texttt{ner\_proxy}, \texttt{ner\_gateway}, và Label API ở Mục~\ref{sec:label-api}), và vLLM được cài \textbf{riêng} (không pin chung dependency với \texttt{ner-pipeline} để tránh xung đột phiên bản torch/transformers).
+\paragraph{Cài đặt môi trường.} Yêu cầu: Python 3.8+, PyTorch 2.x có CUDA, GPU $\geq$ 8GB VRAM. Có \textbf{hai môi trường tách biệt}: môi trường chính \texttt{ner-pipeline} (dùng chung cho huấn luyện/đánh giá, \texttt{ner\_proxy}, \texttt{ner\_gateway}) và vLLM được cài \textbf{riêng}.
 
 \begin{lstlisting}
 # Env chinh: ner-pipeline
@@ -288,9 +267,9 @@ pip install vllm
 
 \paragraph{Khởi động (đúng thứ tự).}
 \begin{enumerate}
-    \item \textbf{vLLM} (\texttt{scripts/host\_vllm.sh}, cổng 18001) --- serve base \url{Qwen/Qwen2.5-1.5B-Instruct} cùng LoRA adapter của \texttt{open\_cross\_rich\_v3} (\texttt{--enable-lora}, rank 16). Máy chủ không có \texttt{nvcc} (chỉ có CUDA runtime) nên hai cờ JIT được tắt sẵn trong script: \texttt{VLLM\_USE\_FLASHINFER\_SAMPLER=0}, \texttt{VLLM\_USE\_DEEP\_GEMM=0}.
-    \item \textbf{ner\_proxy} (\texttt{scripts/ner\_proxy.py}, cổng 18002) --- tách văn bản dài thành từng câu, gọi vLLM cho từng câu, gộp kết quả, ép chế độ giải mã greedy (khớp lúc huấn luyện/đánh giá).
-    \item \textbf{ner\_gateway} (\texttt{scripts/ner\_gateway.py}, cổng 18003) --- điểm vào duy nhất cho người dùng cuối; nạp BERT Label Router từ \texttt{output/runs/open\_cross\_rich\_v3} (chạy trên CPU), tự dựng đúng prompt đã dùng lúc huấn luyện rồi gọi tiếp lên \texttt{ner\_proxy}.
+    \item \textbf{vLLM} (\texttt{scripts/host\_vllm.sh}, cổng 18001) --- serve base \url{Qwen/Qwen2.5-1.5B-Instruct} cùng LoRA adapter của \texttt{open\_cross\_rich\_v3}.
+    \item \textbf{ner\_proxy} (\texttt{scripts/ner\_proxy.py}, cổng 18002) --- tách văn bản dài thành từng câu, gọi vLLM cho từng câu, gộp kết quả.
+    \item \textbf{ner\_gateway} (\texttt{scripts/ner\_gateway.py}, cổng 18003) --- điểm vào duy nhất cho người dùng cuối; nạp BERT Label Router đã train từ \texttt{output/runs/open\_cross\_rich\_v3}, tự dựng đúng prompt đã dùng lúc huấn luyện rồi gọi tiếp lên \texttt{ner\_proxy}.
 \end{enumerate}
 
 \begin{lstlisting}
@@ -310,7 +289,7 @@ python scripts/ner_gateway.py
 \begin{lstlisting}
 curl -X POST http://localhost:18003/ner \
   -H "Content-Type: application/json" \
-  -d '{"text": "Bà Nguyễn Thị Lan làm Giám đốc tại Công ty TNHH ABC ở Hà Nội."}'
+  -d '{"text": "(*@\texttt{Bà Nguyễn Thị Lan làm Giám đốc tại Công ty TNHH ABC ở Hà Nội.}@*)"}'
 \end{lstlisting}
 
 Cấu trúc phản hồi (minh hoạ, rút gọn) theo đúng schema trả về của \texttt{ner\_gateway.py}:
@@ -321,16 +300,16 @@ Cấu trúc phản hồi (minh hoạ, rút gọn) theo đúng schema trả về 
   "routed_by": "bert",
   "selected_labels": ["PER", "POSITION", "ORG", "LOC"],
   "entities": [
-    {"text": "Nguyễn Thị Lan", "label": "PER"},
-    {"text": "Giám đốc", "label": "POSITION"},
-    {"text": "Công ty TNHH ABC", "label": "ORG"},
-    {"text": "Hà Nội", "label": "LOC"}
+    {"text": "(*@\texttt{Nguyễn Thị Lan}@*)", "label": "PER"},
+    {"text": "(*@\texttt{Giám đốc}@*)", "label": "POSITION"},
+    {"text": "(*@\texttt{Công ty TNHH ABC}@*)", "label": "ORG"},
+    {"text": "(*@\texttt{Hà Nội}@*)", "label": "LOC"}
   ],
   "entities_by_label": {
-    "PER": ["Nguyễn Thị Lan"],
-    "POSITION": ["Giám đốc"],
-    "ORG": ["Công ty TNHH ABC"],
-    "LOC": ["Hà Nội"]
+    "PER": ["(*@\texttt{Nguyễn Thị Lan}@*)"],
+    "POSITION": ["(*@\texttt{Giám đốc}@*)"],
+    "ORG": ["(*@\texttt{Công ty TNHH ABC}@*)"],
+    "LOC": ["(*@\texttt{Hà Nội}@*)"]
   },
   "num_entities": 4,
   "dropped_off_label": 0
@@ -356,8 +335,6 @@ Vì BERT Label Router chịu trách nhiệm chọn top-K nhãn, nó \textbf{bắ
 
 \subsection{Khởi động Label API}
 
-\texttt{scripts/label\_api.py} chạy trong cùng môi trường \texttt{ner-pipeline} đã cài ở Mục~\ref{sec:usage} (không cần GPU riêng cho bản thân tiến trình API này), mặc định bind \texttt{0.0.0.0:9000}.
-
 \begin{lstlisting}
 conda activate ner-pipeline
 export NO_PROXY=127.0.0.1,localhost,0.0.0.0
@@ -375,7 +352,7 @@ Log khởi động phải hiện dòng \texttt{Label registry loaded ... 41 labe
 
 Bảng~\ref{tab:label-api-flags} liệt kê các cờ CLI chính:
 
-\begin{table}[htb!]
+\begin{table}[H]
 \centering
 \caption{Cờ CLI chính của \texttt{scripts/label\_api.py}}
 \label{tab:label-api-flags}
@@ -386,15 +363,15 @@ Bảng~\ref{tab:label-api-flags} liệt kê các cờ CLI chính:
 \texttt{--best-run-id} & \url{open_cross_rich_v3} & Run chứa cả BERT + Qwen để train tiếp (bắt buộc có cả hai) \\
 \texttt{--original-train-file} & \url{train_final_85_rich_desc.jsonl} & Dữ liệu gốc dùng để Qwen retrain và so khớp registry nhãn \\
 \texttt{--test-file} & (rỗng) & Tập validation cho Qwen (nếu để trống, tự tách 5\% từ dữ liệu gộp) \\
-\texttt{--qwen-max-samples} & 0 (dùng hết) & Giới hạn số mẫu train Qwen, giảm mạnh thời gian \\
+\texttt{--qwen-max-samples} & 0 (dùng hết) & Giới hạn số mẫu train Qwen \\
 \texttt{--qwen-epochs} & 3 & Số epoch train Qwen \\
-\texttt{--skip-qwen-train} & tắt & Chỉ train BERT, giữ nguyên adapter Qwen cũ (fast path) \\
+\texttt{--skip-qwen-train} & tắt & Chỉ train BERT, giữ nguyên adapter Qwen cũ \\
 \texttt{--skip-training} & tắt & Chỉ sinh dữ liệu, không train gì \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Riêng \textbf{bước sinh dữ liệu} (bước 3 trong Luồng 4 Bước bên dưới) cần một vLLM server OpenAI-compatible khác đang chạy sẵn ở cổng \texttt{vllm\_port} (mặc định 8005, có thể ghi đè qua tham số trong request \texttt{POST /labels/generate}) -- server này chỉ cần khả năng sinh câu ví dụ theo nhãn, không bắt buộc phải là bản có LoRA của \texttt{open\_cross\_rich\_v3}. Cách đơn giản nhất là chạy thêm một instance \texttt{host\_vllm.sh} khác trên cổng riêng:
+Riêng \textbf{bước sinh dữ liệu} cần một vLLM server khác đang chạy sẵn ở cổng 8005, có thể ghi đè qua tham số trong request \texttt{POST /labels/generate}) -- server này chỉ cần khả năng sinh câu ví dụ theo nhãn, không bắt buộc phải là bản có LoRA của \texttt{open\_cross\_rich\_v3}. Cách đơn giản nhất là chạy thêm một instance \texttt{host\_vllm.sh} khác trên cổng riêng:
 
 \begin{lstlisting}
 PORT=8005 bash scripts/host_vllm.sh
@@ -404,9 +381,9 @@ PORT=8005 bash scripts/host_vllm.sh
 
 API thêm nhãn (\texttt{scripts/label\_api.py}) cung cấp 4 endpoint tương ứng 4 bước:
 \begin{enumerate}
-    \item \texttt{POST /labels/check} --- kiểm tra nhãn mới có trùng/tương tự nhãn đã có không (không có tác dụng phụ).
-    \item \texttt{POST /labels/estimate} --- ước tính thời gian sinh dữ liệu và huấn luyện (không có tác dụng phụ).
-    \item \texttt{POST /labels/generate} --- khởi tạo job sinh dữ liệu chạy nền (background thread), trả về ngay một \texttt{job\_id} để theo dõi (không block request).
+    \item \texttt{POST /labels/check} --- kiểm tra nhãn mới có trùng/tương tự nhãn đã có không.
+    \item \texttt{POST /labels/estimate} --- ước tính thời gian sinh dữ liệu và huấn luyện.
+    \item \texttt{POST /labels/generate} --- khởi tạo job sinh dữ liệu chạy nền, trả về ngay một \texttt{job\_id} để theo dõi.
     \item \texttt{GET /jobs/\{job\_id\}} --- theo dõi tiến trình job qua chuỗi trạng thái \texttt{queued} $\to$ \texttt{generating} $\to$ \texttt{bert\_training} $\to$ \texttt{qwen\_training} $\to$ \texttt{completed} (hoặc \texttt{failed}).
 \end{enumerate}
 
@@ -414,7 +391,7 @@ API thêm nhãn (\texttt{scripts/label\_api.py}) cung cấp 4 endpoint tương �
 
 Sau khi dữ liệu tổng hợp cho (các) nhãn mới được sinh xong, hệ thống thực hiện tuần tự:
 \begin{enumerate}
-    \item \textbf{BERT}: gọi \texttt{BertLabelClassifier.build\_continued()} --- huấn luyện tiếp 2 epoch với learning rate thấp hơn ban đầu (1e-5 so với 2e-5 lúc huấn luyện gốc), tự động mở rộng lớp phân loại (classification head) cho nhãn mới (khởi tạo Xavier cho phần trọng số mới, giữ nguyên trọng số cũ), và sao lưu (backup) phiên bản mô hình trước khi ghi đè.
+    \item \textbf{BERT}: gọi \texttt{BertLabelClassifier.build\_continued()} --- huấn luyện tiếp 2 epoch với learning rate thấp hơn ban đầu (1e-5 so với 2e-5 lúc huấn luyện gốc), tự động mở rộng lớp phân loại (classification head) cho nhãn mới.
     \item \textbf{Qwen}: nếu chạy với cờ \texttt{--skip-qwen-train}, hệ thống chỉ sao chép (copy) nguyên adapter Qwen hiện có sang run mới (không huấn luyện lại); nếu không, Qwen được huấn luyện lại trên tập dữ liệu gộp (dữ liệu gốc + dữ liệu mới sinh), với hard negative được khai thác lại từ chính BERT vừa cập nhật.
 \end{enumerate}
 
@@ -424,7 +401,7 @@ Kết quả được lưu vào một run \textbf{mới}, đặt tên theo quy ư
 
 Bảng~\ref{tab:label-api-timing} tổng hợp thời gian huấn luyện khi thêm 1 nhãn mới (khoảng 6,000 mẫu sinh), tiếp tục từ run \texttt{open\_cross\_rich\_v3}:
 
-\begin{table}[htb!]
+\begin{table}[H]
 \centering
 \caption{Thời gian huấn luyện khi thêm 1 nhãn mới, tiếp tục từ \texttt{open\_cross\_rich\_v3}}
 \label{tab:label-api-timing}
@@ -440,7 +417,7 @@ Toàn bộ dữ liệu (mặc định) & khoảng 69 giờ \\
 \end{tabular}
 \end{table}
 
-Lưu ý: dù chọn phương án nào ở trên, bước huấn luyện tiếp BERT luôn được thực hiện (không thể bỏ qua) vì đây là thành phần quyết định việc nhận diện nhãn mới ở tầng định tuyến.
+Lưu ý: dù chọn phương án nào ở trên, bước huấn luyện tiếp BERT luôn được thực hiện vì đây là thành phần quyết định việc nhận diện nhãn mới ở tầng định tuyến.
 
 \section{EDA tập dữ liệu final (tiếng Việt + tiếng Trung)}
 
@@ -451,7 +428,7 @@ Tập dữ liệu đa ngữ (Tiếng Việt và Tiếng Trung) bao gồm 41 nhã
 \end{itemize}
 Chi tiết phân phối của 41 nhãn được thống kê từ cao xuống thấp tại Bảng \ref{tab:eda}.
 
-\begin{table}[hbt!]
+\begin{table}[H]
 \centering
 \caption{Phân phối số lượng thực thể của 41 nhãn trong tập Huấn luyện (Train)}
 \label{tab:eda}
@@ -489,7 +466,7 @@ CURRENCY & 4,634 & OPERATING\_SYSTEM & 54 \\
 
 Các mô hình được đánh giá thông qua các chỉ số đo lường tiêu chuẩn: Micro Precision, Micro Recall, Micro F1 và Macro F1. Thời gian suy luận trung bình (Inference Time) cũng được ghi nhận nhằm đánh giá khả năng triển khai thực tế của kiến trúc Qwen.
 
-\begin{table}[hbt!]
+\begin{table}[H]
 \centering
 \caption{Tổng hợp kết quả đánh giá các cấu hình Qwen/Qwen2.5-1.5B-Instruct (Fine-tuned)}
 \label{tab:results}
@@ -520,7 +497,7 @@ open\_1k\_ne & \textbf{0.3571} & \textbf{0.2636} & \textbf{0.3033} & \textbf{0.1
 Từ Bảng \ref{tab:results}, có thể rút ra hai kết luận quan trọng đối với phương pháp tinh chỉnh (fine-tuning) LLM cho tác vụ trích xuất thông tin:
 
 \begin{enumerate}
-    \item \textbf{Tầm quan trọng của Semantic Description:} Cấu hình \texttt{open\_cross\_rich\_v3} đạt điểm Micro F1 cao nhất (0.7701). Việc ghép nối trực tiếp định nghĩa/mô tả của nhãn (Label Descriptions) vào Prompt giúp mô hình Decoder dự đoán chính xác hơn đáng kể so với việc chỉ đưa danh sách tên nhãn (Micro F1 đạt 0.6531 ở bản \texttt{cross\_v3\_decs}), đồng thời giảm lượng thời gian suy luận rác.
+    \item \textbf{Tầm quan trọng của Semantic Description:} Cấu hình \texttt{open\_cross\_rich\_v3} đạt điểm Micro F1 cao nhất (0.7701). Việc ghép nối trực tiếp định nghĩa/mô tả của nhãn (Label Descriptions) vào Prompt giúp mô hình Decoder dự đoán chính xác hơn đáng kể so với việc chỉ đưa danh sách tên nhãn.
     \item \textbf{Hiệu quả của Negative Sampling:} Đối với không gian nhãn khổng lồ (1,000 labels), việc bổ sung 50\% mẫu tiêu cực (negative samples) ở cấu hình \texttt{open\_1k\_ne} đã giúp cải thiện độ chính xác (Precision) từ 0.3139 lên 0.3571 và F1-Score từ 0.2652 lên 0.3033, đồng thời giảm thời gian sinh từ 1,467ms xuống 1,287ms. Kỹ thuật này giúp mô hình giảm thiểu hiện tượng ảo giác (hallucination) đối với các thực thể không liên quan.
 \end{enumerate}
 
