@@ -269,7 +269,7 @@ pip install vllm
 \begin{enumerate}
     \item \textbf{vLLM} (\texttt{scripts/host\_vllm.sh}, cổng 18001) --- serve base \url{Qwen/Qwen2.5-1.5B-Instruct} cùng LoRA adapter của \texttt{open\_cross\_rich\_v3}.
     \item \textbf{ner\_proxy} (\texttt{scripts/ner\_proxy.py}, cổng 18002) --- tách văn bản dài thành từng câu, gọi vLLM cho từng câu, gộp kết quả.
-    \item \textbf{ner\_gateway} (\texttt{scripts/ner\_gateway.py}, cổng 18003) --- điểm vào duy nhất cho người dùng cuối; nạp BERT Label Router đã train từ \texttt{output/runs/open\_cross\_rich\_v3}, tự dựng đúng prompt đã dùng lúc huấn luyện rồi gọi tiếp lên \texttt{ner\_proxy}.
+    \item \textbf{ner\_gateway} (\texttt{scripts/ner\_gateway.py}, cổng 18003) --- điểm vào duy nhất cho người dùng cuối; nạp BERT Label Router đã train từ \url{output/runs/open_cross_rich_v3}, tự dựng đúng prompt đã dùng lúc huấn luyện rồi gọi tiếp lên \texttt{ner\_proxy}.
 \end{enumerate}
 
 \begin{lstlisting}
