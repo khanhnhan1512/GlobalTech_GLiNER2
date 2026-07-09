@@ -491,6 +491,54 @@ open\_1k\_ne & \textbf{0.3571} & \textbf{0.2636} & \textbf{0.3033} & \textbf{0.1
 }
 \end{table}
 
+\section{Hướng Phát triển: Incremental Learning khi Bổ sung Nhãn Mới}
+\label{sec:future-incremental}
+
+Một vấn đề thực tế khi triển khai NER mở nhãn là chi phí huấn luyện lại toàn bộ hệ thống mỗi khi phát sinh một nhãn mới. Ví dụ, nếu hệ thống ban đầu được huấn luyện trên 40 nhãn trong khoảng 30 giờ, việc bổ sung thêm một nhãn thứ 41 theo cách huấn luyện lại từ đầu sẽ tiếp tục tiêu tốn một lượng thời gian tương đương. Điều này không phù hợp với kịch bản vận hành thực tế, nơi tập nhãn có thể thay đổi liên tục theo yêu cầu nghiệp vụ.
+
+Với kiến trúc hiện tại, hướng phù hợp nhất là \textbf{class-incremental learning} kết hợp ba thành phần: \textbf{Generative NER + BERT incremental + Replay}. Trong đó, Qwen đóng vai trò mô hình sinh thực thể theo prompt/schema nên không bị cố định bởi số chiều của lớp phân loại đầu ra; nhãn mới có thể được đưa vào prompt thông qua tên nhãn và mô tả ngữ nghĩa. Thành phần cần cập nhật bắt buộc là BERT Label Router, vì nếu router chưa biết nhãn mới thì nhãn đó sẽ không xuất hiện trong top-$K$ ứng viên đưa vào prompt, khiến Qwen khó trích xuất ổn định.
+
+\subsection{Đánh giá các hướng tiếp cận}
+
+Bảng~\ref{tab:incremental-methods} tóm tắt mức độ phù hợp của các phương pháp incremental/continual learning đối với pipeline hiện tại.
+
+\begin{table}[H]
+\centering
+\caption{Đánh giá các phương pháp bổ sung nhãn mới cho pipeline NER hiện tại}
+\label{tab:incremental-methods}
+\small
+\begin{tabularx}{\textwidth}{l l X}
+\toprule
+\textbf{Phương pháp} & \textbf{Mức độ phù hợp} & \textbf{Nhận xét} \\
+\midrule
+Replay & Rất phù hợp & Nên dùng ngay cho huấn luyện tiếp BERT router, và dùng cho Qwen nếu cần fine-tune tiếp. Đây là baseline đơn giản, hiệu quả và giảm mạnh hiện tượng quên nhãn cũ. \\
+Knowledge Distillation & Phù hợp, nhưng phức tạp hơn & Hữu ích khi không được phép lưu dữ liệu cũ. Có thể dùng mô hình cũ làm teacher để giữ hành vi trên nhãn cũ, nhưng cần thiết kế loss cẩn thận. \\
+Adapter / LoRA & Đã áp dụng & Qwen hiện đã dùng QLoRA, giúp giảm chi phí fine-tuning. Tuy nhiên LoRA không tự giải quyết catastrophic forgetting, nên vẫn cần kết hợp Replay hoặc KD. \\
+Prototype / Embedding-based & Chưa ưu tiên & Có tiềm năng cho label retrieval hoặc few-shot label addition, nhưng chưa phải hướng triển khai ngắn nhất so với codebase hiện tại. \\
+Generative NER & Rất phù hợp & Đây chính là thiết kế Qwen hiện tại: mô hình sinh JSON \texttt{\{text, label\}} dựa trên danh sách nhãn trong prompt, giúp thêm nhãn bằng schema/description thay vì đổi kiến trúc mô hình. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Quy trình đề xuất khi thêm nhãn mới}
+
+Thay vì huấn luyện lại toàn bộ từ đầu, quy trình đề xuất gồm các bước sau:
+
+\begin{enumerate}
+    \item \textbf{Thu thập hoặc sinh dữ liệu cho nhãn mới}: tạo tập mẫu cho nhãn mới, ví dụ 5,000--6,000 câu, kèm mô tả nhãn chuẩn hoá.
+    \item \textbf{Tạo replay buffer từ dữ liệu cũ}: chọn một tập nhỏ nhưng đại diện từ các nhãn cũ, ví dụ 100--300 mẫu cho mỗi nhãn, theo random sampling, diversity sampling hoặc theo các mẫu dễ nhầm lẫn.
+    \item \textbf{Huấn luyện tiếp BERT Label Router}: nạp BERT router từ run tốt nhất trước đó, mở rộng classification head cho nhãn mới, sau đó continued training trên dữ liệu \texttt{new label data + replay old data}. Đây là bước bắt buộc để router đưa nhãn mới vào top-$K$ ứng viên.
+    \item \textbf{Giữ nguyên Qwen adapter ở bước đầu}: cập nhật label description và prompt contract để Qwen nhìn thấy nhãn mới trong prompt. Do Qwen là generative NER, mô hình có thể thử zero-shot/few-shot với nhãn mới mà chưa cần retrain.
+    \item \textbf{Đánh giá riêng nhãn mới và nhãn cũ}: nếu Qwen trích xuất nhãn mới chưa đạt yêu cầu, khi đó mới fine-tune tiếp Qwen LoRA bằng dữ liệu nhãn mới kết hợp replay; không cần huấn luyện lại full từ đầu.
+\end{enumerate}
+
+Về mặt triển khai, codebase hiện tại đã có nền tảng cho hướng này thông qua \texttt{BertLabelClassifier.build\_continued()} và tuỳ chọn \texttt{--skip-qwen-train} trong API thêm nhãn. Điểm cần phát triển tiếp là bổ sung \textbf{replay buffer} vào quá trình continued training của BERT, thay vì chỉ huấn luyện chủ yếu trên dữ liệu sinh cho nhãn mới. Điều này giúp router học nhãn mới nhưng vẫn duy trì khả năng định tuyến các nhãn cũ, giảm rủi ro catastrophic forgetting.
+
+\subsection{Khuyến nghị lựa chọn}
+
+Nếu phải chọn một phương pháp trọng tâm, \textbf{Replay} là lựa chọn thực tế nhất vì dễ triển khai, chi phí thấp và phù hợp trực tiếp với BERT Label Router. Nếu xét toàn bộ kiến trúc hiện tại, tổ hợp hợp lý nhất là \textbf{Replay + Generative NER + LoRA}: BERT được huấn luyện tiếp bằng replay để nhận biết nhãn mới, Qwen tận dụng cơ chế generative và label description để mở rộng schema, còn LoRA chỉ được fine-tune tiếp khi đánh giá thực nghiệm cho thấy zero-shot/few-shot chưa đủ tốt.
+
+
 \section{Kết luận}
 \label{sec:conclusion}
 
