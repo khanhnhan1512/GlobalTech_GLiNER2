@@ -233,47 +233,66 @@ def main() -> None:
     data_collator = partial(model.data_processor.collate_fn, entity_types=labels)
 
     # --- Training arguments ------------------------------------------------
+    import inspect as _inspect
+
     output_dir = Path(args.output_dir)
-    training_args = TrainingArguments(
-        output_dir=str(output_dir),
-        overwrite_output_dir=True,
+
+    # Build a full kwargs dict; then filter to only params the installed
+    # GLiNER TrainingArguments actually accepts (some versions don't inherit
+    # HF TrainingArguments and expose only a subset of fields).
+    _all_ta_kwargs: dict = {
+        "output_dir": str(output_dir),
         # Core
-        num_train_epochs=args.epochs,
-        per_device_train_batch_size=args.batch_size,
-        per_device_eval_batch_size=args.batch_size,
-        gradient_accumulation_steps=args.grad_accum,
+        "num_train_epochs": args.epochs,
+        "per_device_train_batch_size": args.batch_size,
+        "per_device_eval_batch_size": args.batch_size,
+        "gradient_accumulation_steps": args.grad_accum,
         # Learning rates
-        learning_rate=args.lr,
-        others_lr=args.others_lr,
-        weight_decay=0.01,
-        others_weight_decay=0.01,
-        max_grad_norm=1.0,
+        "learning_rate": args.lr,
+        "others_lr": args.others_lr,
+        "weight_decay": 0.01,
+        "others_weight_decay": 0.01,
+        "max_grad_norm": 1.0,
         # Schedule
-        lr_scheduler_type="linear",
-        warmup_ratio=args.warmup_ratio,
-        # Evaluation & checkpointing (evaluation_strategy compat with Transformers <4.45)
-        evaluation_strategy="steps" if val_data else "no",
-        eval_steps=args.save_steps if val_data else None,
-        save_strategy="steps",
-        save_steps=args.save_steps,
-        save_total_limit=3,
-        load_best_model_at_end=bool(val_data),
-        metric_for_best_model="eval_loss" if val_data else None,
+        "lr_scheduler_type": "linear",
+        "warmup_ratio": args.warmup_ratio,
+        # Evaluation & checkpointing (evaluation_strategy for Transformers <4.45)
+        "evaluation_strategy": "steps" if val_data else "no",
+        "eval_strategy": "steps" if val_data else "no",   # newer alias
+        "eval_steps": args.save_steps if val_data else None,
+        "save_strategy": "steps",
+        "save_steps": args.save_steps,
+        "save_total_limit": 3,
+        "load_best_model_at_end": bool(val_data),
+        "metric_for_best_model": "eval_loss" if val_data else None,
         # Logging
-        logging_steps=args.logging_steps,
-        logging_first_step=True,
+        "logging_steps": args.logging_steps,
+        "logging_first_step": True,
         # Precision
-        fp16=args.fp16,
-        bf16=args.bf16,
+        "fp16": args.fp16,
+        "bf16": args.bf16,
         # Data loading
-        dataloader_num_workers=args.workers,
-        dataloader_pin_memory=True,
+        "dataloader_num_workers": args.workers,
+        "dataloader_pin_memory": True,
         # GLiNER-specific
-        negatives=1.0,          # ratio of negative labels sampled per positive
+        "negatives": 1.0,
         # Misc
-        report_to="none",
-        seed=42,
-    )
+        "overwrite_output_dir": True,
+        "report_to": "none",
+        "seed": 42,
+    }
+
+    _ta_valid = set(_inspect.signature(TrainingArguments.__init__).parameters) - {"self"}
+    _ta_kwargs = {k: v for k, v in _all_ta_kwargs.items() if k in _ta_valid}
+    _ta_dropped = set(_all_ta_kwargs) - set(_ta_kwargs)
+    if _ta_dropped:
+        logger.info(f"TrainingArguments: skipped unsupported params: {sorted(_ta_dropped)}")
+
+    # evaluation_strategy and eval_strategy are aliases; only keep one
+    if "eval_strategy" in _ta_kwargs and "evaluation_strategy" in _ta_kwargs:
+        del _ta_kwargs["evaluation_strategy"]
+
+    training_args = TrainingArguments(**_ta_kwargs)
 
     # --- Trainer -----------------------------------------------------------
     # processing_class was introduced in Transformers 4.46; fall back to tokenizer
