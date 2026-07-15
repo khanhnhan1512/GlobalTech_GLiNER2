@@ -58,7 +58,6 @@ def _char_to_word_map(text: str, words: List[str]) -> Dict[int, int]:
     for word_idx, word in enumerate(words):
         pos = text.find(word, search_from)
         if pos == -1:
-            search_from += len(word)
             continue
         for i in range(len(word)):
             mapping[pos + i] = word_idx
@@ -252,8 +251,8 @@ def main() -> None:
         # Schedule
         lr_scheduler_type="linear",
         warmup_ratio=args.warmup_ratio,
-        # Evaluation & checkpointing
-        eval_strategy="steps" if val_data else "no",
+        # Evaluation & checkpointing (evaluation_strategy compat with Transformers <4.45)
+        evaluation_strategy="steps" if val_data else "no",
         eval_steps=args.save_steps if val_data else None,
         save_strategy="steps",
         save_steps=args.save_steps,
@@ -277,13 +276,26 @@ def main() -> None:
     )
 
     # --- Trainer -----------------------------------------------------------
+    # processing_class was introduced in Transformers 4.46; fall back to tokenizer
+    tokenizer = model.data_processor.transformer_tokenizer
+    try:
+        import inspect as _inspect
+        _trainer_params = set(_inspect.signature(Trainer.__init__).parameters)
+        _trainer_kwargs = (
+            {"processing_class": tokenizer}
+            if "processing_class" in _trainer_params
+            else {"tokenizer": tokenizer}
+        )
+    except Exception:
+        _trainer_kwargs = {"tokenizer": tokenizer}
+
     trainer = Trainer(
         model=model,
         args=training_args,
         data_collator=data_collator,
         train_dataset=train_data,
         eval_dataset=val_data if val_data else None,
-        processing_class=model.data_processor.transformer_tokenizer,
+        **_trainer_kwargs,
     )
 
     eff_bs = args.batch_size * args.grad_accum
