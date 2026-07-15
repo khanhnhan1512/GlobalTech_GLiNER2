@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""
+Fine-tune urchade/gliner_multi-v2.1 (or any GLiNER checkpoint) on the open-label
+NER training data, then save the adapter for downstream eval.
+
+Usage:
+    # Full run (all training data, 3 epochs)
+    python scripts/finetune_gliner.py
+
+    # Quick trial on a subset
+    python scripts/finetune_gliner.py --max-train-samples 50000 --epochs 1
+
+    # Resume from a mid-run checkpoint
+    python scripts/finetune_gliner.py --resume-from output/gliner_finetuned/checkpoint-5000
+
+    # After training, evaluate with:
+    python scripts/eval_gliner_baseline.py --model output/gliner_finetuned/final --max-samples 5000
+"""
+
+import argparse
+import json
+import logging
+import sys
+from functools import partial
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s  %(levelname)-8s  %(message)s",
+    handlers=[logging.StreamHandler(sys.stdout)],
+)
+logger = logging.getLogger(__name__)
+
+REPO_ROOT = Path(__file__).parent.parent
+QWEN_RUN  = REPO_ROOT / "output" / "runs" / "open_cross_rich_v3"
+LABELS_JSON = QWEN_RUN / "qwen_label_descriptions.json"
+
+
+# ---------------------------------------------------------------------------
+# Label loading
+# ---------------------------------------------------------------------------
+
+def load_labels(path: Path) -> List[str]:
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    return list(data.keys()) if isinstance(data, dict) else list(data)
+
+
+# ---------------------------------------------------------------------------
+# Data conversion  (JSONL mention strings -> GLiNER word-token format)
+# ---------------------------------------------------------------------------
+
+def _char_to_word_map(text: str, words: List[str]) -> Dict[int, int]:
+    """Return mapping: char_index -> word_index (0-based)."""
+    mapping: Dict[int, int] = {}
+    search_from = 0
+    for word_idx, word in enumerate(words):
+        pos = text.find(word, search_from)
+        if pos == -1:
+            search_from += len(word)
+            continue
+        for i in range(len(word)):
+            mapping[pos + i] = word_idx
+        search_from = pos + len(word)
+    return mapping
+
+
+def convert_record(record: dict) -> Optional[dict]:
+    """Convert one training record to GLiNER format.
+
+    GLiNER expects:
+        {"tokenized_text": [str, ...],
+         "ner": [(start_word_idx, end_word_idx_inclusive, "LABEL"), ...]}
+
+    Returns None if the record is empty or has no usable annotations.
+    """
+    text = record.get("input", "")
+    if not text.strip():
+        return None
+
+    entities: dict = record.get("output", {}).get("entities", {})
+    words: List[str] = text.split()
+    if not words:
+        return None
+
+    c2w = _char_to_word_map(text, words)
+
+    ner: List[Tuple[int, int, str]] = []
+    for label, mentions in entities.items():
+        if not label.strip():
+            continue
+        for mention in mentions:
+            if not isinstance(mention, str):
+                continue
+            mention = mention.strip()
+            if not mention:
+                continue
+
+            # Prefer case-sensitive match; fall back to case-insensitive.
+            start_char = text.find(mention)
+            if start_char == -1:
+                start_char = text.lower().find(mention.lower())
+            if start_char == -1:
+                continue  # mention not found in text - skip
+
+            end_char   = start_char + len(mention) - 1
+            start_word = c2w.get(start_char)
+            end_word   = c2w.get(end_char)
+
+            if start_word is not None and end_word is not None and start_word <= end_word:
+                ner.append((start_word, end_word, label))
+
+    # Keep records even with zero annotations so the model sees negative examples.
+    return {"tokenized_text": words, "ner": ner}
+
+
+def load_and_convert(
+    path: Path,
+    max_samples: Optional[int],
+    desc: str = "data",
+) -> List[dict]:
+    logger.info(f"Loading {desc}: {path}")
+    out, skipped = [], 0
+    with open(path, encoding="utf-8") as f:
+        for i, line in enumerate(f):
+            if max_samples is not None and i >= max_samples:
+                break
+            line = line.strip()
+            if not line:
+                continue
+            rec = convert_record(json.loads(line))
+            if rec is None:
+                skipped += 1
+            else:
+                out.append(rec)
+    total_ner = sum(len(r["ner"]) for r in out)
+    logger.info(
+        f"  {len(out)} examples loaded, {skipped} skipped, "
+        f"{total_ner} NER spans ({total_ner/max(len(out),1):.1f}/ex avg)"
+    )
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Fine-tune GLiNER on open-label Vietnamese NER data"
+    )
+    parser.add_argument(
+        "--train-file",
+        default=str(REPO_ROOT / "data" / "train" / "train_final_85_rich_desc.jsonl"),
+    )
+    parser.add_argument(
+        "--val-file",
+        default=str(REPO_ROOT / "data" / "test" / "test_final_15_rich_desc.jsonl"),
+        help="Validation file (first --max-val-samples lines used)",
+    )
+    parser.add_argument(
+        "--output-dir",
+        default=str(REPO_ROOT / "output" / "gliner_finetuned"),
+    )
+    parser.add_argument(
+        "--base-model",
+        default="urchade/gliner_multi-v2.1",
+        help="HuggingFace model ID or local path to start from",
+    )
+    parser.add_argument(
+        "--max-train-samples",
+        type=int,
+        default=None,
+        help="Cap training examples (default: use all)",
+    )
+    parser.add_argument(
+        "--max-val-samples",
+        type=int,
+        default=2000,
+        help="Number of val examples (default: 2000)",
+    )
+    parser.add_argument("--epochs",     type=float, default=3.0)
+    parser.add_argument("--batch-size", type=int,   default=8,
+                        help="Per-device batch size (use 16+ on A100/H100)")
+    parser.add_argument("--grad-accum", type=int,   default=2,
+                        help="Gradient accumulation steps (effective BS = batch-size x grad-accum)")
+    parser.add_argument("--lr",         type=float, default=1e-5,
+                        help="Transformer backbone learning rate")
+    parser.add_argument("--others-lr",  type=float, default=5e-5,
+                        help="LR for span classifier and label projection layers")
+    parser.add_argument("--warmup-ratio", type=float, default=0.06)
+    parser.add_argument("--save-steps",   type=int,   default=500)
+    parser.add_argument("--logging-steps",type=int,   default=100)
+    parser.add_argument("--resume-from",  default=None,
+                        help="Resume training from a saved checkpoint directory")
+    parser.add_argument("--fp16",  action="store_true", default=False,
+                        help="Mixed-precision FP16 training (RTX 3070 and later)")
+    parser.add_argument("--bf16",  action="store_true", default=False,
+                        help="BF16 training (A100 / H100)")
+    parser.add_argument("--workers", type=int, default=0,
+                        help="DataLoader worker processes (0 = main process)")
+    args = parser.parse_args()
+
+    # --- Imports -----------------------------------------------------------
+    try:
+        from gliner import GLiNER
+        from gliner.training import Trainer, TrainingArguments
+    except ImportError:
+        logger.error("gliner not installed. Run: pip install 'gliner>=0.2.25'")
+        sys.exit(1)
+
+    # --- Labels ------------------------------------------------------------
+    if not LABELS_JSON.exists():
+        logger.error(f"Labels file not found: {LABELS_JSON}")
+        sys.exit(1)
+    labels = load_labels(LABELS_JSON)
+    logger.info(f"Entity types ({len(labels)}): {labels}")
+
+    # --- Data --------------------------------------------------------------
+    train_data = load_and_convert(Path(args.train_file), args.max_train_samples, "train")
+    val_data   = load_and_convert(Path(args.val_file),   args.max_val_samples,   "val")
+
+    if not train_data:
+        logger.error("No training data loaded - check --train-file path")
+        sys.exit(1)
+
+    # --- Model -------------------------------------------------------------
+    logger.info(f"Loading base model: {args.base_model}")
+    model = GLiNER.from_pretrained(args.base_model)
+
+    # Collator: use the model's built-in processor with full label list for
+    # consistent negative sampling across all batches.
+    data_collator = partial(model.data_processor.collate_fn, entity_types=labels)
+
+    # --- Training arguments ------------------------------------------------
+    output_dir = Path(args.output_dir)
+    training_args = TrainingArguments(
+        output_dir=str(output_dir),
+        overwrite_output_dir=True,
+        # Core
+        num_train_epochs=args.epochs,
+        per_device_train_batch_size=args.batch_size,
+        per_device_eval_batch_size=args.batch_size,
+        gradient_accumulation_steps=args.grad_accum,
+        # Learning rates
+        learning_rate=args.lr,
+        others_lr=args.others_lr,
+        weight_decay=0.01,
+        others_weight_decay=0.01,
+        max_grad_norm=1.0,
+        # Schedule
+        lr_scheduler_type="linear",
+        warmup_ratio=args.warmup_ratio,
+        # Evaluation & checkpointing
+        eval_strategy="steps" if val_data else "no",
+        eval_steps=args.save_steps if val_data else None,
+        save_strategy="steps",
+        save_steps=args.save_steps,
+        save_total_limit=3,
+        load_best_model_at_end=bool(val_data),
+        metric_for_best_model="eval_loss" if val_data else None,
+        # Logging
+        logging_steps=args.logging_steps,
+        logging_first_step=True,
+        # Precision
+        fp16=args.fp16,
+        bf16=args.bf16,
+        # Data loading
+        dataloader_num_workers=args.workers,
+        dataloader_pin_memory=True,
+        # GLiNER-specific
+        negatives=1.0,          # ratio of negative labels sampled per positive
+        # Misc
+        report_to="none",
+        seed=42,
+    )
+
+    # --- Trainer -----------------------------------------------------------
+    trainer = Trainer(
+        model=model,
+        args=training_args,
+        data_collator=data_collator,
+        train_dataset=train_data,
+        eval_dataset=val_data if val_data else None,
+        processing_class=model.data_processor.transformer_tokenizer,
+    )
+
+    eff_bs = args.batch_size * args.grad_accum
+    logger.info(
+        f"Training: {len(train_data)} examples | "
+        f"{args.epochs} epochs | "
+        f"effective BS={eff_bs} | "
+        f"lr={args.lr} (backbone) / {args.others_lr} (head)"
+    )
+
+    trainer.train(resume_from_checkpoint=args.resume_from)
+
+    # --- Save final model --------------------------------------------------
+    final_dir = output_dir / "final"
+    model.save_pretrained(str(final_dir))
+    logger.info(f"Final model saved: {final_dir}")
+
+    # --- Print eval command -------------------------------------------------
+    print("\n" + "=" * 64)
+    print("Training complete. To evaluate the fine-tuned model:")
+    print()
+    print(f"  python scripts/eval_gliner_baseline.py \\")
+    print(f"      --model {final_dir} \\")
+    print(f"      --max-samples 5000")
+    print()
+    print("For a full eval on the entire test set (slow):")
+    print()
+    print(f"  python scripts/eval_gliner_baseline.py \\")
+    print(f"      --model {final_dir}")
+    print("=" * 64 + "\n")
+
+
+if __name__ == "__main__":
+    main()
