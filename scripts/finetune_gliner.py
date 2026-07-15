@@ -229,35 +229,55 @@ def main() -> None:
     model = GLiNER.from_pretrained(args.base_model)
 
     # --- Data collator (robust across GLiNER versions) -----------------------
-    # Older GLiNER collate_fn expects a pre-aggregated dict {tokens:[], ...},
-    # NOT a raw list of {"tokenized_text":[], "ner":[]} examples.
-    # This wrapper does: raw list → preprocess_example → collate_raw_batch → tokenize.
+    # Bypass preprocess_example entirely (its signature differs across versions).
+    # Instead, manually build the preprocessed dict that collate_raw_batch expects:
+    #   {"tokens": [...], "classes_to_id": {...}, "id_to_classes": {...}, "ner": [...with IDs...]}
+    # then aggregate and call tokenize_and_prepare_labels directly.
     def _make_collator(processor, entity_types):
+        classes_to_id = {label: idx for idx, label in enumerate(entity_types)}
+        id_to_classes = {idx: label for idx, label in enumerate(entity_types)}
+
+        def _preprocess(ex):
+            tokens = ex.get("tokenized_text") or ex.get("tokens", [])
+            ner_out = []
+            for span in ex.get("ner", []):
+                if len(span) == 3:
+                    start, end, label = span
+                    cid = classes_to_id.get(label)
+                    if cid is not None:
+                        ner_out.append((start, end, cid))
+            return {
+                "tokens": tokens,
+                "classes_to_id": classes_to_id,
+                "id_to_classes": id_to_classes,
+                "ner": ner_out,
+            }
+
+        def _aggregate(processed):
+            if hasattr(processor, "collate_raw_batch"):
+                try:
+                    return processor.collate_raw_batch(processed)
+                except Exception as e:
+                    logger.warning(f"collate_raw_batch failed ({e}), using manual aggregation")
+            return {
+                "tokens": [p["tokens"] for p in processed],
+                "classes_to_id": [p["classes_to_id"] for p in processed],
+                "id_to_classes": [p["id_to_classes"] for p in processed],
+                "ner": [p["ner"] for p in processed],
+            }
+
         def collate(raw_batch):
             processed = []
             for ex in raw_batch:
-                try:
-                    p = processor.preprocess_example(ex, entity_types=entity_types)
-                    if p:
-                        processed.append(p)
-                except Exception:
-                    pass
+                p = _preprocess(ex)
+                if p["tokens"]:
+                    processed.append(p)
             if not processed:
-                # fallback: try native collate_fn directly (newer GLiNER)
-                try:
-                    return processor.collate_fn(raw_batch, entity_types=entity_types)
-                except Exception:
-                    return processor.collate_fn(raw_batch)
+                logger.warning("Empty batch after preprocessing - skipping")
+                return {}
+            agg = _aggregate(processed)
+            return processor.tokenize_and_prepare_labels(agg, prepare_labels=True)
 
-            try:
-                agg = processor.collate_raw_batch(processed)
-                return processor.tokenize_and_prepare_labels(agg, prepare_labels=True)
-            except Exception:
-                # fallback: native collate_fn with pre-processed examples
-                try:
-                    return processor.collate_fn(processed, entity_types=entity_types)
-                except Exception:
-                    return processor.collate_fn(processed)
         return collate
 
     data_collator = _make_collator(model.data_processor, labels)
