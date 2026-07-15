@@ -246,11 +246,15 @@ def main() -> None:
                     cid = classes_to_id.get(label)
                     if cid is not None:
                         ner_out.append((start, end, cid))
+            # Include both "ner" and "entities" keys: older GLiNER uses "entities",
+            # newer uses "ner". collate_raw_batch / tokenize_and_prepare_labels
+            # will find whichever key it expects.
             return {
                 "tokens": tokens,
                 "classes_to_id": classes_to_id,
                 "id_to_classes": id_to_classes,
                 "ner": ner_out,
+                "entities": ner_out,
             }
 
         def _aggregate(processed):
@@ -264,6 +268,7 @@ def main() -> None:
                 "classes_to_id": [p["classes_to_id"] for p in processed],
                 "id_to_classes": [p["id_to_classes"] for p in processed],
                 "ner": [p["ner"] for p in processed],
+                "entities": [p["ner"] for p in processed],
             }
 
         def collate(raw_batch):
