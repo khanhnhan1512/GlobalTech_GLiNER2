@@ -229,59 +229,98 @@ def main() -> None:
     model = GLiNER.from_pretrained(args.base_model)
 
     # --- Data collator (robust across GLiNER versions) -----------------------
-    # Bypass preprocess_example entirely (its signature differs across versions).
-    # Instead, manually build the preprocessed dict that collate_raw_batch expects:
-    #   {"tokens": [...], "classes_to_id": {...}, "id_to_classes": {...}, "ner": [...with IDs...]}
-    # then aggregate and call tokenize_and_prepare_labels directly.
+    # GLiNER API varies significantly across versions:
+    #   Newer (≥0.2.20): collate_raw_batch(raw_batch, entity_types=[...])
+    #     → internally calls preprocess_example(b["tokenized_text"], b["ner"], class_to_ids)
+    #     → returns aggregated dict ready for tokenize_and_prepare_labels
+    #   Older: collate_fn expects pre-aggregated dict; preprocess_example has a
+    #     different signature; internal key may be "entities" instead of "ner".
     def _make_collator(processor, entity_types):
+        import inspect as _i
+
         classes_to_id = {label: idx for idx, label in enumerate(entity_types)}
         id_to_classes = {idx: label for idx, label in enumerate(entity_types)}
 
-        def _preprocess(ex):
-            tokens = ex.get("tokenized_text") or ex.get("tokens", [])
-            ner_out = []
-            for span in ex.get("ner", []):
-                if len(span) == 3:
-                    start, end, label = span
-                    cid = classes_to_id.get(label)
-                    if cid is not None:
-                        ner_out.append((start, end, cid))
-            # Include both "ner" and "entities" keys: older GLiNER uses "entities",
-            # newer uses "ner". collate_raw_batch / tokenize_and_prepare_labels
-            # will find whichever key it expects.
+        # Detect newer API: collate_raw_batch accepts entity_types kwarg
+        _crb_params = set(_i.signature(processor.collate_raw_batch).parameters) if hasattr(processor, "collate_raw_batch") else set()
+        _newer_api = "entity_types" in _crb_params
+
+        def _manual_aggregate(raw_batch):
+            """Fallback for very old GLiNER: build aggregated dict manually."""
+            tokens_list, ner_list = [], []
+            for ex in raw_batch:
+                tokens = ex.get("tokenized_text") or ex.get("tokens", [])
+                ner_ids = []
+                for span in ex.get("ner", []):
+                    if len(span) == 3:
+                        s, e, lbl = span
+                        cid = classes_to_id.get(lbl)
+                        if cid is not None:
+                            ner_ids.append((s, e, cid))
+                tokens_list.append(tokens)
+                ner_list.append(ner_ids)
             return {
-                "tokens": tokens,
-                "classes_to_id": classes_to_id,
-                "id_to_classes": id_to_classes,
-                "ner": ner_out,
-                "entities": ner_out,
+                "tokens": tokens_list,
+                "classes_to_id": [classes_to_id] * len(tokens_list),
+                "id_to_classes": [id_to_classes] * len(tokens_list),
+                "ner": ner_list,
+                "entities": ner_list,   # older GLiNER uses "entities" key
             }
 
-        def _aggregate(processed):
-            if hasattr(processor, "collate_raw_batch"):
-                try:
-                    return processor.collate_raw_batch(processed)
-                except Exception as e:
-                    logger.warning(f"collate_raw_batch failed ({e}), using manual aggregation")
-            return {
-                "tokens": [p["tokens"] for p in processed],
-                "classes_to_id": [p["classes_to_id"] for p in processed],
-                "id_to_classes": [p["id_to_classes"] for p in processed],
-                "ner": [p["ner"] for p in processed],
-                "entities": [p["ner"] for p in processed],
-            }
+        def _merge(agg, tokenized):
+            """Merge tokenizer output with span tensors the model forward needs.
+
+            tokenize_and_prepare_labels returns only {input_ids, attention_mask,
+            words_mask, labels}. The model's forward also needs text_lengths,
+            span_idx, span_mask from create_batch_dict output (agg).
+            """
+            out = dict(tokenized)
+            # text_lengths = word-count per example (named seq_length in create_batch_dict)
+            if "seq_length" in agg:
+                out["text_lengths"] = agg["seq_length"]
+            for key in ("span_idx", "span_mask"):
+                if key in agg:
+                    out[key] = agg[key]
+            return out
 
         def collate(raw_batch):
-            processed = []
-            for ex in raw_batch:
-                p = _preprocess(ex)
-                if p["tokens"]:
-                    processed.append(p)
-            if not processed:
-                logger.warning("Empty batch after preprocessing - skipping")
+            if not raw_batch:
                 return {}
-            agg = _aggregate(processed)
-            return processor.tokenize_and_prepare_labels(agg, prepare_labels=True)
+
+            n = len(raw_batch)
+            # create_labels does batch["classes_to_id"][i] with integer i,
+            # so classes_to_id MUST be a list of dicts, not a single dict.
+            c2id_list = [classes_to_id] * n
+            id2c_list = [id_to_classes] * n
+
+            # Path A — newer GLiNER (≥0.2.20): collate_raw_batch accepts class_to_ids list
+            if _newer_api:
+                agg = processor.collate_raw_batch(
+                    raw_batch,
+                    class_to_ids=c2id_list,
+                    id_to_classes=id2c_list,
+                )
+                tokenized = processor.tokenize_and_prepare_labels(agg, True)
+                return _merge(agg, tokenized)
+
+            # Path B — older GLiNER: try collate_raw_batch with per-example lists
+            if hasattr(processor, "collate_raw_batch"):
+                try:
+                    agg = processor.collate_raw_batch(
+                        raw_batch,
+                        class_to_ids=c2id_list,
+                        id_to_classes=id2c_list,
+                    )
+                    tokenized = processor.tokenize_and_prepare_labels(agg, True)
+                    return _merge(agg, tokenized)
+                except Exception as e:
+                    logger.warning(f"collate_raw_batch failed ({e}), trying manual")
+
+            # Path C — very old GLiNER: build aggregated dict manually and hope
+            # the older model forward doesn't need span_idx/span_mask
+            agg = _manual_aggregate(raw_batch)
+            tokenized = processor.tokenize_and_prepare_labels(agg, True)
+            return _merge(agg, tokenized)
 
         return collate
 
