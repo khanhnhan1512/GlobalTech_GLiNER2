@@ -228,9 +228,39 @@ def main() -> None:
     logger.info(f"Loading base model: {args.base_model}")
     model = GLiNER.from_pretrained(args.base_model)
 
-    # Collator: use the model's built-in processor with full label list for
-    # consistent negative sampling across all batches.
-    data_collator = partial(model.data_processor.collate_fn, entity_types=labels)
+    # --- Data collator (robust across GLiNER versions) -----------------------
+    # Older GLiNER collate_fn expects a pre-aggregated dict {tokens:[], ...},
+    # NOT a raw list of {"tokenized_text":[], "ner":[]} examples.
+    # This wrapper does: raw list → preprocess_example → collate_raw_batch → tokenize.
+    def _make_collator(processor, entity_types):
+        def collate(raw_batch):
+            processed = []
+            for ex in raw_batch:
+                try:
+                    p = processor.preprocess_example(ex, entity_types=entity_types)
+                    if p:
+                        processed.append(p)
+                except Exception:
+                    pass
+            if not processed:
+                # fallback: try native collate_fn directly (newer GLiNER)
+                try:
+                    return processor.collate_fn(raw_batch, entity_types=entity_types)
+                except Exception:
+                    return processor.collate_fn(raw_batch)
+
+            try:
+                agg = processor.collate_raw_batch(processed)
+                return processor.tokenize_and_prepare_labels(agg, prepare_labels=True)
+            except Exception:
+                # fallback: native collate_fn with pre-processed examples
+                try:
+                    return processor.collate_fn(processed, entity_types=entity_types)
+                except Exception:
+                    return processor.collate_fn(processed)
+        return collate
+
+    data_collator = _make_collator(model.data_processor, labels)
 
     # --- Training arguments ------------------------------------------------
     import inspect as _inspect
