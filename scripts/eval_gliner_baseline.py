@@ -41,13 +41,24 @@ def load_labels(labels_json: Path) -> List[str]:
 
 def load_data(jsonl_path: Path, max_samples: Optional[int]) -> List[dict]:
     records = []
+    skipped = 0
     with open(jsonl_path, encoding="utf-8") as f:
         for i, line in enumerate(f):
             if max_samples is not None and i >= max_samples:
                 break
             line = line.strip()
-            if line:
-                records.append(json.loads(line))
+            if not line:
+                continue
+            rec = json.loads(line)
+            # A few records in the data are malformed (missing/empty "input").
+            # Skip them here so downstream r["input"] can't KeyError, mirroring
+            # the training loader which drops empty-text records.
+            if not isinstance(rec.get("input"), str) or not rec["input"].strip():
+                skipped += 1
+                continue
+            records.append(rec)
+    if skipped:
+        print(f"  [load_data] skipped {skipped} record(s) with missing/empty 'input'", file=sys.stderr)
     return records
 
 
