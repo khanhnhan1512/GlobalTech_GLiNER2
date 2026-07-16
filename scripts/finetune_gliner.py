@@ -20,10 +20,16 @@ Usage:
 import argparse
 import json
 import logging
+import os
 import sys
 from functools import partial
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+
+# Reduce CUDA OOM from allocator fragmentation on shared GPUs. Must be set
+# before torch initialises its CUDA caching allocator (i.e. before any CUDA op),
+# so we set it at import time. User-provided value (if any) wins.
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 logging.basicConfig(
     level=logging.INFO,
@@ -199,7 +205,21 @@ def main() -> None:
                         help="BF16 training (A100 / H100)")
     parser.add_argument("--workers", type=int, default=0,
                         help="DataLoader worker processes (0 = main process)")
+    parser.add_argument("--log-file", default=None,
+                        help="Also write logs to this file (default: <output-dir>/main.log). "
+                             "Captures logger messages (script/gliner/transformers). To also "
+                             "capture the training loss/progress lines, append '2>&1 | tee main.log'.")
     args = parser.parse_args()
+
+    # --- File logging ------------------------------------------------------
+    # basicConfig already streams to stdout; add a FileHandler on the root
+    # logger so warnings (e.g. OOM skips) and info also persist to disk.
+    log_path = Path(args.log_file) if args.log_file else Path(args.output_dir) / "main.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    _file_handler = logging.FileHandler(log_path, encoding="utf-8")
+    _file_handler.setFormatter(logging.Formatter("%(asctime)s  %(levelname)-8s  %(message)s"))
+    logging.getLogger().addHandler(_file_handler)
+    logger.info(f"Logging to file: {log_path}")
 
     # --- Imports -----------------------------------------------------------
     try:
@@ -208,6 +228,41 @@ def main() -> None:
     except ImportError:
         logger.error("gliner not installed. Run: pip install 'gliner>=0.2.25'")
         sys.exit(1)
+
+    import torch
+
+    # --- Mixed precision safety net ----------------------------------------
+    # GLiNER's Trainer catches CUDA OOM inside training_step, empties the cache,
+    # and returns a dummy loss WITHOUT running backward ("Skipping batch due to
+    # CUDA OOM"). Under fp16 this starves the GradScaler of "inf checks" and, at
+    # the next gradient-accumulation boundary, optimizer.step() crashes with:
+    #   AssertionError: No inf checks were recorded for this optimizer.
+    # bf16 needs no GradScaler, so it sidesteps the crash entirely and is the
+    # preferred precision on A100/H100 anyway. Auto-upgrade fp16 -> bf16 when the
+    # GPU supports it so a stray --fp16 on the server can't reintroduce the bug.
+    if args.fp16 and torch.cuda.is_available() and torch.cuda.is_bf16_supported():
+        logger.warning(
+            "fp16 requested but this GPU supports bf16 - switching to bf16. "
+            "fp16 + GLiNER's OOM-skip crashes the GradScaler "
+            "('No inf checks were recorded for this optimizer')."
+        )
+        args.fp16 = False
+        args.bf16 = True
+
+    # --- Report the GPU actually in use ------------------------------------
+    # CUDA_VISIBLE_DEVICES remaps the selected physical GPU to logical cuda:0,
+    # so torch/log messages always say "GPU 0" even with CUDA_VISIBLE_DEVICES=1.
+    # Print both so the real card and its free memory are unambiguous.
+    if torch.cuda.is_available():
+        cvd = os.environ.get("CUDA_VISIBLE_DEVICES", "<all>")
+        free_b, total_b = torch.cuda.mem_get_info(0)
+        logger.info(
+            f"CUDA: logical cuda:0 = physical GPU {cvd} | "
+            f"{torch.cuda.get_device_name(0)} | "
+            f"{free_b / 1e9:.1f} GB free / {total_b / 1e9:.1f} GB total"
+        )
+    else:
+        logger.warning("No CUDA device available - training will run on CPU (very slow).")
 
     # --- Labels ------------------------------------------------------------
     if not LABELS_JSON.exists():
