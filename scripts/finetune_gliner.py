@@ -21,6 +21,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import sys
 from functools import partial
 from pathlib import Path
@@ -57,18 +58,23 @@ def load_labels(path: Path) -> List[str]:
 # Data conversion  (JSONL mention strings -> GLiNER word-token format)
 # ---------------------------------------------------------------------------
 
-def _char_to_word_map(text: str, words: List[str]) -> Dict[int, int]:
-    """Return mapping: char_index -> word_index (0-based)."""
-    mapping: Dict[int, int] = {}
-    search_from = 0
-    for word_idx, word in enumerate(words):
-        pos = text.find(word, search_from)
-        if pos == -1:
-            continue
-        for i in range(len(word)):
-            mapping[pos + i] = word_idx
-        search_from = pos + len(word)
-    return mapping
+# GLiNER splits text into words with this regex at inference time, so punctuation
+# becomes its own token ("Washington." -> ["Washington", "."]). Training spans MUST
+# be built over the same tokenisation: plain text.split() glues punctuation to the
+# word, which teaches the model to predict "Washington." while gold (and inference)
+# say "Washington" - scored as both a false positive and a false negative.
+_TOKEN_RE = re.compile(r"\w+(?:[-_]\w+)*|\S")
+
+
+def _tokenize_with_offsets(text: str) -> Tuple[List[str], Dict[int, int]]:
+    """Tokenise like GLiNER; return (tokens, mapping char_index -> token_index)."""
+    tokens: List[str] = []
+    char_to_token: Dict[int, int] = {}
+    for token_idx, match in enumerate(_TOKEN_RE.finditer(text)):
+        tokens.append(match.group())
+        for char_idx in range(match.start(), match.end()):
+            char_to_token[char_idx] = token_idx
+    return tokens, char_to_token
 
 
 def convert_record(record: dict) -> Optional[dict]:
@@ -85,11 +91,9 @@ def convert_record(record: dict) -> Optional[dict]:
         return None
 
     entities: dict = record.get("output", {}).get("entities", {})
-    words: List[str] = text.split()
+    words, c2w = _tokenize_with_offsets(text)
     if not words:
         return None
-
-    c2w = _char_to_word_map(text, words)
 
     ner: List[Tuple[int, int, str]] = []
     for label, mentions in entities.items():
