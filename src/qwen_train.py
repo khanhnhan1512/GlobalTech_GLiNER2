@@ -133,6 +133,7 @@ def _build_candidate_labels(
     neg_pool: List[str],
     n_candidates: int,
     rng: "random.Random",
+    exclude: Optional[Set[str]] = None,
 ) -> List[str]:
     """Build one example's candidate-label list so it matches the INFERENCE distribution.
 
@@ -157,8 +158,12 @@ def _build_candidate_labels(
     pos_set = set(pos)
     target = max(n_candidates, len(pos))
 
+    # `exclude` = labels dropped by B2NER-style label dropout. Seeding `seen` with
+    # them guarantees they are never re-introduced as a hard negative or random
+    # pad, so a dropped gold label is truly absent from the prompt.
+    excl = {e.upper() for e in exclude} if exclude else set()
     cands = list(pos)
-    seen = set(pos_set)
+    seen = set(pos_set) | excl
     # Hard negatives, preserving the retriever's ranking order. Cap-check BEFORE
     # appending so we never overshoot `target` (and so a positives-heavy example
     # whose len already meets target simply keeps its positives, adds nothing).
@@ -199,6 +204,7 @@ def _load_jsonl_as_chat_dataset(
     log_examples: int = 0,
     descriptions: Optional[Dict[str, str]] = None,
     use_descriptions: bool = False,
+    label_dropout: float = 0.0,
 ) -> "datasets.Dataset":
     """Load a NER JSONL file and convert to a HuggingFace Dataset of chat strings.
 
@@ -272,20 +278,50 @@ def _load_jsonl_as_chat_dataset(
     records = []
     cand_count_sum = 0
     truncated_targets = 0
+    dropout_examples = 0
+    dropout_labels = 0
     for i, (text, entities) in enumerate(raw_records):
         positive_labels = (
             sorted({k.upper() for k in entities.keys()})
             if isinstance(entities, dict) else []
         )
+
+        # ① B2NER-style random label dropout (TRAIN split only). Drop each gold
+        #    label with prob `label_dropout`, but never all of them - keep >=1 so
+        #    every example stays positive. A dropped label is removed from BOTH the
+        #    candidate list (via `exclude=dropped`) and the assistant target (via
+        #    `entities_for_target`), teaching the model to NOT emit a label that is
+        #    absent from the prompt (mirrors a retriever miss at inference).
+        dropped: Set[str] = set()
+        entities_for_target = entities
+        if (
+            label_dropout > 0.0
+            and split_name == "train"
+            and isinstance(entities, dict)
+            and len(positive_labels) >= 2
+        ):
+            kept = [L for L in positive_labels if rng.random() >= label_dropout]
+            if not kept:  # never drop every positive - keep one at random
+                kept = [rng.choice(positive_labels)]
+            dropped = set(positive_labels) - set(kept)
+            if dropped:
+                positive_labels = kept
+                entities_for_target = {
+                    k: v for k, v in entities.items() if k.upper() not in dropped
+                }
+                dropout_examples += 1
+                dropout_labels += len(dropped)
+
         per_example_types = _build_candidate_labels(
             positive_labels, retrieved_all[i], neg_pool, n_candidates, rng,
+            exclude=dropped,
         )
         # Fallback: if no labels at all, use the global list
         if not per_example_types:
             per_example_types = list(entity_types)
 
         formatted = format_ner_example(
-            text, entities, per_example_types, tokenizer,
+            text, entities_for_target, per_example_types, tokenizer,
             descriptions=descriptions, use_descriptions=use_descriptions,
         )
         tokens = tokenizer(formatted, truncation=True, max_length=max_seq_length)
@@ -310,6 +346,8 @@ def _load_jsonl_as_chat_dataset(
         if log_examples and i < log_examples:
             logger.info("──── Mod1 %s sample %d ────", split_name, i)
             logger.info("  positives (%d): %s", len(positive_labels), positive_labels)
+            if dropped:
+                logger.info("  DROPPED gold labels (%d): %s", len(dropped), sorted(dropped))
             logger.info(
                 "  candidates (%d, shuffled): %s",
                 len(per_example_types), per_example_types,
@@ -322,6 +360,14 @@ def _load_jsonl_as_chat_dataset(
         "Loaded %d %s examples from %s - avg %.1f candidate labels/example (target=%d)",
         len(records), split_name, path, avg, n_candidates,
     )
+    if label_dropout > 0.0 and split_name == "train":
+        logger.info(
+            "① Label-dropout p=%.2f: dropped labels on %d/%d examples "
+            "(%.1f%%), %d gold labels removed total.",
+            label_dropout, dropout_examples, len(raw_records),
+            (dropout_examples / len(raw_records) * 100) if raw_records else 0.0,
+            dropout_labels,
+        )
     if truncated_targets:
         total = len(records) + truncated_targets
         pct = truncated_targets / total * 100 if total else 0.0
@@ -607,12 +653,18 @@ def finetune_qwen(
             type(retriever).__name__, n_candidates,
         )
 
+    _label_dropout = float(getattr(cfg, "qwen_train_label_dropout", 0.0) or 0.0)
+    if _label_dropout > 0.0:
+        logger.info(
+            "① B2NER label dropout ENABLED: p=%.2f (train split only).", _label_dropout,
+        )
     train_dataset = _load_jsonl_as_chat_dataset(
         train_path, entity_types, tokenizer, cfg.qwen_max_seq_length,
         return_tokenized=not _use_text_field,
         retriever=retriever, n_candidates=n_candidates,
         seed=cfg.random_seed, split_name="train", log_examples=3,
         descriptions=descriptions, use_descriptions=use_descriptions,
+        label_dropout=_label_dropout,
     )
     val_dataset = _load_jsonl_as_chat_dataset(
         val_path, entity_types, tokenizer, cfg.qwen_max_seq_length,

@@ -425,6 +425,26 @@ class PipelineConfig:
     effect at equal prompt length. CLI: --qwen-no-hard-negatives
     """
 
+    qwen_train_label_dropout: float = 0.0
+    """B2NER-style random label dropout (TRAIN only). Probability of dropping
+    each individual GOLD label from BOTH the candidate list and the assistant
+    target for a training example. 0.0 (default) = OFF (current best model's
+    behaviour, unchanged).
+
+    Why: our Mod-1 candidate list always oracle-includes every gold label, so the
+    model never sees a text whose entity is NOT requested. At inference the BERT
+    retriever sometimes MISSES a gold label -> that entity's type is absent from
+    the prompt, and the model should then NOT emit it. Dropout simulates exactly
+    that: with prob p a gold label is removed from the prompt AND its mentions are
+    removed from the target, teaching "not requested -> don't extract" and
+    breaking the residual prompt/answer co-occurrence pattern.
+
+    At least one gold label is always kept (never drops all positives), so every
+    example stays a positive example. Applied only to the train split; val is
+    untouched so eval_loss stays comparable across ablations. Typical: 0.10-0.15.
+    CLI: --qwen-label-dropout 0.1
+    """
+
     qwen_use_label_descriptions: bool = True
     """Mod 2 - inject label descriptions into the Qwen prompt (train AND
     inference, byte-for-byte identical via src/qwen_prompt.build_user_message).

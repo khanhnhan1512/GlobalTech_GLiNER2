@@ -288,6 +288,9 @@ def parse_args() -> argparse.Namespace:
                         help="Mod 1: candidate labels per train prompt.")
     parser.add_argument("--qwen-no-hard-negatives", action="store_true",
                         help="Mod 1 ablation: use random distractors instead of hard negatives.")
+    parser.add_argument("--qwen-label-dropout", type=float, default=None, metavar="P",
+                        help="B2NER random label dropout: prob of dropping each gold label "
+                             "from train prompt+target (0=off). Try 0.10-0.15.")
     parser.add_argument("--qwen-no-label-descriptions", action="store_true",
                         help="Mod 2 ablation: disable label descriptions in prompt.")
     parser.add_argument("--qwen-constrained-decoding", action="store_true",
@@ -366,6 +369,8 @@ def main() -> None:
         cfg.qwen_train_num_candidate_labels = args.qwen_train_num_candidate_labels
     if getattr(args, "qwen_no_hard_negatives", False):
         cfg.qwen_train_hard_negatives = False
+    if getattr(args, "qwen_label_dropout", None) is not None:
+        cfg.qwen_train_label_dropout = args.qwen_label_dropout
     if getattr(args, "qwen_no_label_descriptions", False):
         cfg.qwen_use_label_descriptions = False
     if getattr(args, "qwen_constrained_decoding", False):
