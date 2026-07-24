@@ -295,6 +295,9 @@ def parse_args() -> argparse.Namespace:
                         help="Mod 2 ablation: disable label descriptions in prompt.")
     parser.add_argument("--qwen-constrained-decoding", action="store_true",
                         help="Mod 3: constrain generation to valid JSON with label enum.")
+    parser.add_argument("--qwen-eval-full-labels", action="store_true",
+                        help="Unseen-label benchmark: put the FULL label set in every eval "
+                             "prompt (bypass the per-text label router). Training unaffected.")
 
     # --- Label store ---
     parser.add_argument("--labels-csv", default=None, metavar="PATH",
@@ -375,6 +378,8 @@ def main() -> None:
         cfg.qwen_use_label_descriptions = False
     if getattr(args, "qwen_constrained_decoding", False):
         cfg.qwen_constrained_decoding = True
+    if getattr(args, "qwen_eval_full_labels", False):
+        cfg.qwen_eval_full_label_set = True
     if args.labels_csv is not None:
         labels_csv = args.labels_csv
         if not os.path.isabs(labels_csv):

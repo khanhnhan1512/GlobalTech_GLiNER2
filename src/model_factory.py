@@ -23,7 +23,18 @@ def load_qwen_backend(cfg: "PipelineConfig") -> "QwenNERBackend":
     adapter_dir = best_adapter if os.path.isdir(best_adapter) else cfg.qwen_adapter_dir
 
     label_store = None
-    if cfg.label_strategy == "bert":
+    if getattr(cfg, "qwen_eval_full_label_set", False):
+        # Unseen-label benchmark protocol: put the FULL label set in every prompt
+        # instead of routing per text. A retriever trained on the stripped file
+        # only knows the SEEN labels, so it could never propose a held-out one and
+        # that group's recall would be 0 by construction - an artifact, not a
+        # result. Training-time hard negatives (Mod 1) are unaffected: this only
+        # changes how the EVAL backend picks prompt labels.
+        logger.info(
+            "qwen_eval_full_label_set=True - closed-label eval: passing the FULL "
+            "label set in every prompt (label router bypassed)."
+        )
+    elif cfg.label_strategy == "bert":
         from bert_label_classifier import BertLabelClassifier
         if BertLabelClassifier.exists(cfg.run_dir):
             logger.info("BERT label classifier found - loading on CPU.")

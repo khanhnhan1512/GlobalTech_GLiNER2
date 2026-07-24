@@ -445,6 +445,19 @@ class PipelineConfig:
     CLI: --qwen-label-dropout 0.1
     """
 
+    qwen_eval_full_label_set: bool = False
+    """Unseen-label benchmark: bypass the per-text label router at EVAL and put the
+    FULL label set into every prompt. False (default) = normal behaviour.
+
+    Required by the held-out-label protocol (scripts/make_unseen_split.py): the
+    BERT retriever is trained on the stripped file, so it only knows the SEEN
+    labels and can never propose a held-out one - the UNSEEN group's recall would
+    be 0 by construction, measuring the router rather than the model. Training-time
+    hard negatives (Mod 1) are NOT affected; this only changes eval-time prompt
+    label selection. Safe while the label set fits QwenNERBackend._MAX_PROMPT_LABELS
+    (50); our 41 labels do. CLI: --qwen-eval-full-labels
+    """
+
     qwen_use_label_descriptions: bool = True
     """Mod 2 - inject label descriptions into the Qwen prompt (train AND
     inference, byte-for-byte identical via src/qwen_prompt.build_user_message).
