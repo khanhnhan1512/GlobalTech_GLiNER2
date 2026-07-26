@@ -133,13 +133,17 @@ class QwenNERBackend(NERBackend):
                 "Install: pip install peft bitsandbytes"
             ) from exc
 
-        # Use local_files_only when adapter dir exists (avoids HuggingFace hub
-        # timeout on networks without internet access - ~30s wasted per retry).
-        _local_only = os.path.isdir(self._adapter_dir)
+        # Adapter is optional: with a real dir we load the fine-tuned LoRA; with an
+        # empty/absent dir we evaluate the BASE model zero-shot (unseen-label
+        # diagnostic). Load the tokenizer from the adapter when present, else from
+        # the base model. local_files_only avoids a ~30s hub timeout offline.
+        _have_adapter = bool(self._adapter_dir) and os.path.isdir(self._adapter_dir)
+        _tok_src = self._adapter_dir if _have_adapter else self._model_name
+        _local_only = os.path.isdir(_tok_src)
 
-        logger.info("Loading Qwen tokenizer from adapter: %s", self._adapter_dir)
+        logger.info("Loading Qwen tokenizer from: %s", _tok_src)
         self._tokenizer = AutoTokenizer.from_pretrained(
-            self._adapter_dir, trust_remote_code=True, local_files_only=_local_only
+            _tok_src, trust_remote_code=True, local_files_only=_local_only
         )
         if self._tokenizer.pad_token is None:
             self._tokenizer.pad_token = self._tokenizer.eos_token
@@ -168,8 +172,15 @@ class QwenNERBackend(NERBackend):
                 local_files_only=True,
             )
 
-        logger.info("Loading LoRA adapter: %s", self._adapter_dir)
-        self._model = PeftModel.from_pretrained(base_model, self._adapter_dir)
+        if _have_adapter:
+            logger.info("Loading LoRA adapter: %s", self._adapter_dir)
+            self._model = PeftModel.from_pretrained(base_model, self._adapter_dir)
+        else:
+            logger.warning(
+                "No LoRA adapter (adapter_dir=%r) - evaluating the BASE model "
+                "zero-shot. Diagnostic use only.", self._adapter_dir,
+            )
+            self._model = base_model
         self._model.eval()
         self._loaded = True
         logger.info("QwenNERBackend ready.")
